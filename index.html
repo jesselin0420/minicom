@@ -531,6 +531,7 @@
     .palette-block.parsestr-palette { background: #00695c; border-color: #26a69a; color: #e0f2f1; box-shadow: 0 2px 12px rgba(38,166,154,0.35); }
     .palette-block.signal-palette { background: #0277bd; border-color: #4fc3f7; color: #e1f5fe; box-shadow: 0 2px 12px rgba(79,195,247,0.35); }
     .palette-block.waitsignal-palette { background: #4527a0; border-color: #9575cd; color: #ede7f6; box-shadow: 0 2px 12px rgba(149,117,205,0.35); }
+    .palette-block.connect-palette { background: #37474f; border-color: #90a4ae; color: #eceff1; box-shadow: 0 2px 12px rgba(144,164,174,0.35); }
     .palette-block:active { cursor: grabbing; transform: scale(0.97); }
     .script-canvas {
       min-height: 180px;
@@ -647,6 +648,7 @@
     }
     .script-block-signal { background: #01304a; border-color: #4fc3f7; border-left-color: #0288d1; box-shadow: 0 1px 8px rgba(79,195,247,0.15); }
     .script-block-waitsignal { background: #1f1440; border-color: #9575cd; border-left-color: #5e35b1; box-shadow: 0 1px 8px rgba(149,117,205,0.15); }
+    .script-block-connect { background: #1c2a30; border-color: #90a4ae; border-left-color: #607d8b; box-shadow: 0 1px 8px rgba(144,164,174,0.15); }
     /* block form rows */
     .script-block-controls { flex-direction: column; flex-wrap: nowrap; }
     .blk-row { display: flex; align-items: center; gap: 6px; width: 100%; flex-wrap: wrap; }
@@ -1048,6 +1050,7 @@
           <button class="script-block palette-block repeat-palette" data-block-type="repeat" draggable="true">🔁 Loop</button>
           <button class="script-block palette-block signal-palette" data-block-type="signal" draggable="true">📣 Notify</button>
           <button class="script-block palette-block waitsignal-palette" data-block-type="waitsignal" draggable="true">👂 Wait Notify</button>
+          <button class="script-block palette-block connect-palette" data-block-type="connect" draggable="true">🔌 Connect</button>
         </div>
 
           <div class="script-canvas script-root-canvas" data-target="uart"></div>
@@ -1090,6 +1093,7 @@
           <button class="script-block palette-block repeat-palette" data-block-type="repeat" draggable="true">🔁 Loop</button>
           <button class="script-block palette-block signal-palette" data-block-type="signal" draggable="true">📣 Notify</button>
           <button class="script-block palette-block waitsignal-palette" data-block-type="waitsignal" draggable="true">👂 Wait Notify</button>
+          <button class="script-block palette-block connect-palette" data-block-type="connect" draggable="true">🔌 Connect</button>
         </div>
 
           <div class="script-canvas script-root-canvas" data-target="adb"></div>
@@ -1634,15 +1638,18 @@ document.addEventListener('DOMContentLoaded', () => {
     catch (err) { console.error('Send error:', err); }
   }
 
-  async function connectToSerialPort() {
+  // portArg: a port the page already has permission for (from navigator.serial.getPorts());
+  // without it the browser asks the user to pick one. Returns true when connected.
+  async function connectToSerialPort(portArg = null, opts = {}) {
     try {
       const baudRate = parseInt(document.getElementById('baudRateSelect').value, 10);
       const dataBits = parseInt(document.getElementById('dataBitsSelect').value, 10);
       const stopBits = parseInt(document.getElementById('stopBitsSelect').value, 10);
       const parity   = document.getElementById('paritySelect').value;
 
-      port = await navigator.serial.requestPort({ filters: [] });
+      port = portArg || await navigator.serial.requestPort({ filters: [] });
       await port.open({ baudRate, dataBits, stopBits, parity });
+      rememberDevice('uart', port);
       writer = port.writable.getWriter();
       ansiBuffer = '';
 
@@ -1658,7 +1665,19 @@ document.addEventListener('DOMContentLoaded', () => {
       document.getElementById('xmodemUploadBtn').disabled = false;
       document.getElementById('ymodemUploadBtn').disabled = false;
       ta.placeholder = '⚡ Connected. Type directly in this window to send data to the serial port…';
-      ta.focus();
+      if (!opts.quiet) ta.focus();
+      serialReadLoop();          // runs until disconnect
+      return true;
+    } catch (err) {
+      if (!opts.quiet && err.name !== 'NotFoundError' && err.name !== 'AbortError') console.error('Serial connect error:', err);
+      await doDisconnect();
+      return false;
+    }
+  }
+
+  async function serialReadLoop() {
+    const myPort = port;   // this loop only ever serves this port (safe with quick reconnects)
+    try {
 
       // Non-fatal Web Serial errors: the port stays open and a new readable
       // stream is provided. Typical during device reboot (line glitch / break /
@@ -1666,11 +1685,12 @@ document.addEventListener('DOMContentLoaded', () => {
       const RECOVERABLE_SERIAL_ERRORS = ['BreakError', 'FramingError', 'ParityError', 'BufferOverrunError'];
       const serialDecoder = new TextDecoder('utf-8');
 
-      while (port && port.readable && isConnected) {
-        reader = port.readable.getReader();
+      while (port === myPort && myPort.readable && isConnected) {
+        const r = myPort.readable.getReader();
+        reader = r;
         try {
           while (true) {
-            const { value, done } = await reader.read();
+            const { value, done } = await r.read();
             if (done) break;
             if (value) {
               if (activeUploadProtocol) {
@@ -1687,15 +1707,14 @@ document.addEventListener('DOMContentLoaded', () => {
           }
           console.warn('Serial recoverable error, continuing:', err.name);
         } finally {
-          if (reader) { try { reader.releaseLock(); } catch {} }
-          reader = null;
+          try { r.releaseLock(); } catch {}
+          if (reader === r) reader = null;
         }
       }
-      if (isConnected) await doDisconnect();
     } catch (err) {
-      if (err.name !== 'NotFoundError' && err.name !== 'AbortError') console.error('Serial connect error:', err);
-      await doDisconnect();
+      console.error('Serial read error:', err);
     }
+    if (isConnected && port === myPort) await doDisconnect();
   }
 
   function setSerialStatus(connected) {
@@ -2075,7 +2094,7 @@ document.addEventListener('DOMContentLoaded', () => {
       this._readLoopActive = false;
     }
 
-    async connect(onStatus) {
+    async connect(onStatus, timeoutMs = 35000) {
       // Wrap entire connect sequence in a 35-second timeout
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -2092,7 +2111,7 @@ document.addEventListener('DOMContentLoaded', () => {
             '       and replace the driver with WinUSB.\n' +
             '  4. USB Debugging not enabled / screen locked.'
           ));
-        }, 35000);
+        }, timeoutMs);
 
         this._doConnect(onStatus)
           .then(resolve)
@@ -2292,11 +2311,92 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  async function connectAdb() {
-    try {
-      setAdbStatus('Requesting device…', 'waiting');
+  // ══════════════════════════════════════════════════════════════
+  // REMEMBERED DEVICES — lets the 🔌 Connect block reconnect without a click.
+  // Only devices this page was allowed to use (Connect button once) can be listed.
+  // ══════════════════════════════════════════════════════════════
+  const LAST_DEV_KEY = 'last_devices';
+  let lastDevices = {};
+  try { lastDevices = JSON.parse(localStorage.getItem(LAST_DEV_KEY)) || {}; } catch {}
+  let lastSerialPortObj = null;
+  const hex4 = (n) => (n ?? 0).toString(16).padStart(4, '0');
+  const saveLastDevices = () => { try { localStorage.setItem(LAST_DEV_KEY, JSON.stringify(lastDevices)); } catch {} };
 
-      const device = await navigator.usb.requestDevice({
+  function hasAdbInterface(d) {
+    return (d.configurations || []).some(c => c.interfaces.some(i => i.alternates.some(a =>
+      a.interfaceClass === 0xFF && a.interfaceSubclass === 0x42 && a.interfaceProtocol === 0x01)));
+  }
+  const adbKey = (d) => `${hex4(d.vendorId)}:${hex4(d.productId)}:${d.serialNumber || ''}`;
+  const adbLabel = (d) => `${d.productName || 'ADB device'}${d.serialNumber ? ' · ' + d.serialNumber : ''}`;
+  async function listAdbDevices() {
+    if (!navigator.usb) return [];
+    try { return (await navigator.usb.getDevices()).filter(hasAdbInterface); } catch { return []; }
+  }
+  async function listSerialPorts() {
+    if (!navigator.serial) return [];
+    try { return await navigator.serial.getPorts(); } catch { return []; }
+  }
+  // "vid:pid#n" — n tells apart several identical adapters
+  function serialKeys(ports) {
+    const seen = {};
+    return ports.map(p => {
+      const i = p.getInfo ? p.getInfo() : {};
+      const base = i.usbVendorId !== undefined ? `${hex4(i.usbVendorId)}:${hex4(i.usbProductId)}` : 'port';
+      seen[base] = (seen[base] || 0) + 1;
+      return `${base}#${seen[base]}`;
+    });
+  }
+  function serialLabel(key) {
+    const [vp, n] = key.split('#');
+    return (vp === 'port' ? 'Serial port' : `USB serial ${vp}`) + (n !== '1' ? ` (#${n})` : '');
+  }
+  function rememberDevice(kind, obj) {
+    if (kind === 'adb') { lastDevices.adb = adbKey(obj); saveLastDevices(); return; }
+    lastSerialPortObj = obj;
+    listSerialPorts().then(ps => {
+      const i = ps.indexOf(obj);
+      if (i >= 0) { lastDevices.uart = serialKeys(ps)[i]; saveLastDevices(); }
+    });
+  }
+  // [[key, label], …] for the device dropdown
+  async function deviceOptions(kind) {
+    if (kind === 'adb') {
+      const seen = new Set();
+      return (await listAdbDevices()).map(d => [adbKey(d), adbLabel(d)]).filter(([k]) => !seen.has(k) && seen.add(k));
+    }
+    return serialKeys(await listSerialPorts()).map(k => [k, serialLabel(k)]);
+  }
+  // key '' = the last used device (or the first one found)
+  async function findDevice(kind, key) {
+    if (kind === 'adb') {
+      const ds = await listAdbDevices();
+      const want = key || lastDevices.adb;
+      if (!want) return ds[0] || null;
+      const exact = ds.find(d => adbKey(d) === want);
+      if (exact) return exact;
+      if (!want.split(':')[2]) return ds.find(d => adbKey(d).startsWith(want.slice(0, 9))) || null; // no serial number: match vid:pid
+      return key ? null : (ds[0] || null);
+    }
+    const ps = await listSerialPorts();
+    const keys = serialKeys(ps);
+    if (!key) {
+      if (lastSerialPortObj && ps.includes(lastSerialPortObj)) return lastSerialPortObj;
+      const i = keys.indexOf(lastDevices.uart);
+      return i >= 0 ? ps[i] : (ps[0] || null);
+    }
+    const i = keys.indexOf(key);
+    return i >= 0 ? ps[i] : null;
+  }
+
+  // opts.device: a USB device the page already has permission for (navigator.usb.getDevices());
+  // without it the browser asks the user to pick one. opts.quiet: no long error text
+  // (used by the 🔌 Connect block while it retries). Returns true when connected.
+  async function connectAdb(opts = {}) {
+    const quiet = !!opts.quiet;
+    try {
+      setAdbStatus(opts.device ? 'Opening device…' : 'Requesting device…', 'waiting');
+
+      const device = opts.device || await navigator.usb.requestDevice({
         filters: [{ classCode: 0xFF, subclassCode: 0x42, protocolCode: 0x01 }]
       });
 
@@ -2344,11 +2444,12 @@ document.addEventListener('DOMContentLoaded', () => {
       adbClient = new AdbClient(transport, privateJwk, publicKeyAdb);
 
       setAdbStatus('Connecting…', 'waiting');
-      appendAdbOutput('\n[ADB] Connecting…\n');
+      if (!quiet) appendAdbOutput('\n[ADB] Connecting…\n');
 
       await adbClient.connect((msg) => {
         setAdbStatus(msg, 'waiting');
-      });
+      }, opts.timeoutMs || 35000);
+      rememberDevice('adb', device);
 
       isAdbConnected = true;
       updateAdbUI(true);
@@ -2382,12 +2483,20 @@ document.addEventListener('DOMContentLoaded', () => {
       );
 
       adbTabsConnected();
-      activeAdbTab.el.focus();
+      if (!quiet) activeAdbTab.el.focus();
+      return true;
 
     } catch(err) {
       if (err.name === 'NotFoundError') {
         setAdbStatus('Disconnected', '');
-        return;
+        return false;
+      }
+      if (quiet) {   // retrying from a script: keep the console clean
+        setAdbStatus('Waiting for device…', 'waiting');
+        isAdbConnected = false;
+        if (adbClient) { adbClient.disconnect(); adbClient = null; }
+        else if (opts.device) { try { await opts.device.close(); } catch {} }
+        return false;
       }
 
       // Detect Linux/Ubuntu USB transfer error
@@ -2412,6 +2521,7 @@ document.addEventListener('DOMContentLoaded', () => {
       updateAdbUI(false);
       isAdbConnected = false;
       if (adbClient) { adbClient.disconnect(); adbClient = null; }
+      return false;
     }
   }
 
@@ -3057,7 +3167,7 @@ document.addEventListener('DOMContentLoaded', () => {
     command: '⛳ Command', delay: '⏱ Delay', read: '📥 Read', parsestr: '✂️ Get Value',
     print: '🖨 Print', setvar: '📌 Set Var', waitfor: '⏳ Wait For', math: '🧮 Math',
     plot: '📈 Plot', condition: '❓ IF', repeat: '🔁 Loop',
-    signal: '📣 Notify', waitsignal: '👂 Wait Notify'
+    signal: '📣 Notify', waitsignal: '👂 Wait Notify', connect: '🔌 Connect'
   };
 
   const EXTRACT_MODES = [
@@ -3253,14 +3363,26 @@ document.addEventListener('DOMContentLoaded', () => {
         <li><b>Timeout</b>：最多等幾 ms，${ex('0')} = 永遠等。</li>
         <li><b>Save value to $</b>：把對方帶來的值存起來，例如 ${ex('ip')} → ${ex('$ip')}。</li>
       </ul>
-      對方先發通知也沒關係，會排隊等你來拿，不會漏掉。`
+      對方先發通知也沒關係，會排隊等你來拿，不會漏掉。`,
+    connect: `
+      <b>從 script 連線或斷線 UART / ADB</b>，不用手按 Connect。UART script 可以控制 ADB，反之亦然。
+      <ul>
+        <li><b>Connect what</b>：要連 ${ex('ADB')} 還是 ${ex('UART')}，和這個 script 跑在哪邊無關。</li>
+        <li><b>Device</b>：連哪一台。${ex('Last used')} = 上次連的那台。清單只會列出<b>用 Connect 按鈕連過一次</b>、瀏覽器已允許的裝置；按 🔄 重新整理。</li>
+        <li><b>Start after</b>：幾秒後才開始連，例如 reboot 後等 ${ex('10')} 秒。下 reboot 後舊的連線通常還會撐幾秒才斷，所以這裡不要設 0。時間到時如果還連著，就當作已連線、直接往下跑。</li>
+        <li><b>Keep trying up to</b>：連不上就每秒再試，最多試幾秒，例如 ${ex('90')}（開機比較慢就設大一點）。</li>
+        <li><b>stop script if it fails</b>：時間到還連不上就停止 script。</li>
+      </ul>
+      例（UART script）：Command ${ex('reboot')} → 🔌 Connect ${ex('ADB')}、Start after ${ex('10')}、Keep trying up to ${ex('90')} → 📣 Notify ${ex('adb_up')}<br>
+      ADB 那邊的 script 用 👂 Wait Notify ${ex('adb_up')}，就會在 ADB 重新連上後才開始跑。<br>
+      選 <b>Disconnect</b> 則是斷線（例如 reboot 前先斷開 ADB）。`
   };
   const PALETTE_TIPS = {
     command: '送出一行指令', delay: '暫停一段時間', read: '送指令並把回覆存成變數',
     parsestr: '從一段文字取出一個值', print: '在 console 印字', setvar: '設定變數',
     waitfor: '等 console 出現某段文字', math: '加減乘除', plot: '畫圖表',
     condition: '如果…就…否則…', repeat: '重複執行', signal: '通知另一個 script',
-    waitsignal: '等另一個 script 的通知'
+    waitsignal: '等另一個 script 的通知', connect: '連線 / 斷線 UART 或 ADB（例如 reboot 後自動重連）'
   };
   document.querySelectorAll('.palette-block[data-block-type]').forEach(b => {
     const tip = PALETTE_TIPS[b.dataset.blockType];
@@ -3373,6 +3495,32 @@ document.addEventListener('DOMContentLoaded', () => {
         row(lbl('Value'), inp('value', d.value, 'optional, $var works')),
         el('div', { className: 'blk-hint', textContent: '另一個 script 用 👂 Wait Notify（同一個 Name）就能收到。' })
       );
+    } else if (type === 'connect') {
+      const connSel = sel('conn', [['adb', '🤖 ADB'], ['uart', '📡 UART']], d.conn || 'adb');
+      const actSel = sel('action', [['connect', 'Connect'], ['disconnect', 'Disconnect']], d.action || 'connect');
+      const devSel = sel('device', [['', 'Last used / first found']], '');
+      if (d.device) { devSel.append(el('option', { value: d.device, textContent: d.device })); devSel.value = d.device; }
+      const refresh = el('button', { className: 'blk-test', textContent: '🔄', title: '重新整理裝置清單' });
+      const fill = async () => {
+        const want = devSel.value;
+        const opts = await deviceOptions(connSel.value);
+        devSel.innerHTML = '';
+        devSel.append(el('option', { value: '', textContent: 'Last used / first found' }));
+        for (const [k, label] of opts) devSel.append(el('option', { value: k, textContent: label }));
+        if (want && !opts.some(([k]) => k === want)) devSel.append(el('option', { value: want, textContent: `${want}（目前沒接上）` }));
+        devSel.value = want;
+      };
+      refresh.addEventListener('click', (e) => { e.preventDefault(); fill(); });
+      connSel.addEventListener('change', () => { devSel.value = ''; fill(); });
+      const rowDev = row(lbl('Device'), devSel, refresh);
+      const rowTime = row(lbl('Start after'), inp('after', d.after ?? '0', 's', { style: 'max-width:60px' }), lbl('s'),
+                          lbl('Keep trying up to'), inp('retry', d.retry ?? '60', 's', { style: 'max-width:60px' }), lbl('s'));
+      const rowStop = row(chk('stopOnFail', d.stopOnFail ?? true, 'stop script if it fails'));
+      const syncAct = () => { const on = actSel.value === 'connect'; rowDev.style.display = rowTime.style.display = rowStop.style.display = on ? '' : 'none'; };
+      actSel.addEventListener('change', syncAct);
+      syncAct();
+      c.append(row(lbl('Connect what'), connSel, actSel), rowDev, rowTime, rowStop, resultLine());
+      fill();
     } else if (type === 'waitsignal') {
       c.append(
         row(lbl('Name'), inp('name', d.name, 'e.g. boot_done')),
@@ -3648,6 +3796,56 @@ document.addEventListener('DOMContentLoaded', () => {
             const value = expandVars(a.value, vars);
             signalBus.emit(name, value, ctx.target);
             status(`Notified "${name}"`);
+            break;
+          }
+          case 'connect': {
+            const kind = a.conn === 'uart' ? 'uart' : 'adb';
+            const label = kind.toUpperCase();
+            const isUp = () => kind === 'adb' ? isAdbConnected : isConnected;
+            if (a.action === 'disconnect') {
+              if (isUp()) { if (kind === 'adb') await disconnectAdb(); else await doDisconnect(); }
+              showResult(a, `${label} disconnected`);
+              status(`${label} disconnected`);
+              break;
+            }
+            const afterMs = Math.max(0, parseFloat(expandVars(a.after, vars)) || 0) * 1000;
+            const retryMs = Math.max(0, parseFloat(expandVars(a.retry, vars)) || 0) * 1000;
+            // wait first: right after `reboot` the old connection is often still up for a few seconds
+            if (afterMs) {
+              status(`Waiting ${afterMs / 1000}s before connecting ${label}…`);
+              showResult(a, `Waiting ${afterMs / 1000}s…`);
+              await waitUntil(ctx, afterMs, () => false);
+            }
+            if (isUp()) { showResult(a, `${label} already connected`); status(`${label} already connected`); break; }
+            const t0 = Date.now(), deadline = t0 + retryMs;
+            let tries = 0, ok = false, seen = false;
+            while (true) {
+              if (ctx.stopRequested) throw new Error('Script stopped');
+              tries++;
+              status(`Connecting ${label}… (try ${tries})`);
+              showResult(a, `Connecting ${label}… try ${tries}`);
+              const dev = await findDevice(kind, a.device || '');
+              if (dev) {
+                seen = true;
+                ok = kind === 'adb'
+                  ? await connectAdb({ device: dev, quiet: true, timeoutMs: 8000 })
+                  : await connectToSerialPort(dev, { quiet: true });
+              }
+              if (ok || isUp()) { ok = true; break; }
+              if (Date.now() >= deadline) break;
+              await waitUntil(ctx, 1000, () => false);
+            }
+            const secs = ((Date.now() - t0) / 1000).toFixed(1);
+            if (ok) {
+              showResult(a, `✓ ${label} connected after ${secs}s (${tries} tr${tries > 1 ? 'ies' : 'y'})`);
+              status(`${label} connected`);
+            } else {
+              const why = seen ? 'device found but connect failed' + (kind === 'adb' ? ' — adb server running?' : '')
+                               : 'device not found — connect it once with the Connect button';
+              showResult(a, `✗ ${label} not connected after ${secs}s: ${why}`);
+              if (a.stopOnFail) throw new Error(`${label} connect failed (${why})`);
+              status(`${label} connect failed`);
+            }
             break;
           }
           case 'waitsignal': {
@@ -4041,6 +4239,19 @@ document.addEventListener('DOMContentLoaded', () => {
         { type: 'print', template: '✓ 開機完成' }
       ]
     },
+    rebootReconnect: {
+      title: '重連：UART 下 reboot，ADB 自動重新連上',
+      uart: [
+        { type: 'command', command: 'reboot' },
+        { type: 'connect', conn: 'adb', action: 'connect', device: '', after: '10', retry: '90', stopOnFail: true },
+        { type: 'print', template: '✓ ADB 已重新連上' },
+        { type: 'signal', name: 'adb_up', value: '' }
+      ],
+      adb: [
+        { type: 'waitsignal', name: 'adb_up', timeout: '0', saveTo: '', stopOnTimeout: true },
+        { type: 'command', command: 'getprop ro.build.version.release' }
+      ]
+    },
     passip: {
       title: '傳值：UART 抓 IP，交給 ADB ping',
       uart: [
@@ -4396,8 +4607,16 @@ document.addEventListener('DOMContentLoaded', () => {
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
   });
 
+  document.getElementById('clearButton').addEventListener('click', () => {
+    setTerminalText('');
+    lineDone(consoles.serial);
+    ta.focus({ preventScroll: true });
+  });
+
   document.getElementById('adbClearButton').addEventListener('click', () => {
     setTerminalText('', activeAdbTab.el);
+    lineDone(activeAdbTab.console);
+    activeAdbTab.el.focus({ preventScroll: true });
   });
 
   document.getElementById('clearHistoryBtn').addEventListener('click', () => {
