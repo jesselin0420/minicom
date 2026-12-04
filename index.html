@@ -754,6 +754,26 @@
       color: #4a6a8a;
       margin-left: auto;
     }
+    /* ── AI Log Analysis panel ── */
+    .ai-notice { display: flex; gap: 8px; align-items: flex-start; padding: 8px 12px; margin-bottom: 10px;
+      background: #2a220d; border: 1px solid #6a5420; border-radius: 6px; color: #f0d090; font-size: 12px; line-height: 1.5; }
+    .ai-notice b { color: #ffe0a0; }
+    .ai-warn { display: none; margin-bottom: 10px; padding: 8px 12px; background: #3a1414; border: 1px solid #7a2a2a;
+      border-radius: 6px; color: #ffb0b0; font-size: 12px; line-height: 1.6; }
+    .ai-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+    .ai-row label { margin: 0; display: flex; align-items: center; gap: 6px; }
+    .ai-row select { flex: 0 0 auto; }
+    .ai-input { padding: 5px 8px; background: #0f1f3a; color: #e0e0e0; border: 1px solid #2a3a5a; border-radius: 4px; font-size: 12px; }
+    .ai-settings { margin-bottom: 10px; font-size: 12px; color: #a0b0c8; }
+    .ai-settings summary { cursor: pointer; color: #7090c0; margin-bottom: 8px; }
+    #aiQuestion { width: 100%; min-height: 44px; resize: vertical; font-family: inherit; }
+    #aiPaste { width: 100%; min-height: 140px; resize: vertical; font-family: monospace; }
+    #aiStatus { font-size: 12px; color: #7a9ab0; }
+    #aiStatus.err { color: #ff8080; } #aiStatus.ok { color: #80ffb0; }
+    #aiOutput { white-space: pre-wrap; word-break: break-word; margin: 10px 0 0; padding: 12px; min-height: 120px;
+      max-height: 60vh; overflow: auto; background: #070d18; border: 1px solid #1a2a4a; border-radius: 6px;
+      color: #d8e4f0; font-family: Consolas, "Courier New", "Microsoft JhengHei", monospace; font-size: 13px; line-height: 1.55; }
+    #aiOutput:empty::before { content: "分析結果會顯示在這裡。"; color: #4a6a8a; }
   </style>
   <!-- Chart.js (Supports local offline chart.min.js / chart.js with CDN fallback) -->
   <script src="chart.min.js"></script>
@@ -785,6 +805,7 @@
               <span class="bar-title">📡 UART</span>
               <span class="status-pill"><span class="adb-status-dot" id="serialStatusDot"></span><span id="serialStatusText">Disconnected</span></span>
               <span class="bar-spacer"></span>
+              <button class="ghost-btn ai-open-btn" data-src="uart" title="AI 分析 UART log（需連公司內網）。先在 console 選取一段文字，就只分析選取的部分。">🧠</button>
               <button id="saveButton" class="ghost-btn" title="Save UART output">💾</button>
               <button id="clearButton" class="ghost-btn" title="Clear UART output">🗑</button>
               <button id="connectButton">⚡ Connect</button>
@@ -885,6 +906,7 @@
               <span class="status-pill adb-status-badge"><span class="adb-status-dot" id="adbStatusDot"></span><span class="adb-status-text" id="adbStatusText">Disconnected</span></span>
               <span id="adbDeviceInfo"></span>
               <span class="bar-spacer"></span>
+              <button class="ghost-btn ai-open-btn" data-src="adb" title="AI 分析 ADB log（需連公司內網）。先在 console 選取一段文字，就只分析選取的部分。">🧠</button>
               <button id="adbSaveButton" class="ghost-btn" title="Save ADB output">💾</button>
               <button id="adbClearButton" class="ghost-btn" title="Clear ADB output">🗑</button>
               <button id="adbConnectButton">🤖 Connect</button>
@@ -1020,6 +1042,60 @@
       </div>
 
     </div>
+    <!-- AI Log Analysis -->
+    <div class="panel" id="aiPanel" style="display: none;">
+      <div class="panel-head">
+        <h2>🧠 AI Log 分析</h2>
+        <button id="aiCloseBtn" class="pane-btn" title="Close">✕</button>
+      </div>
+      <div class="ai-notice">⚠️ <span>此工具<b>必須連接公司內網</b>才能使用：log 會送到公司內部的 LLM 伺服器分析，不會送到外部網路。在公司外、或沒有連上內網時無法使用。</span></div>
+      <div class="ai-warn" id="aiMixedWarn"></div>
+      <details class="ai-settings" id="aiSettingsBox">
+        <summary>⚙️ 伺服器設定（API 位址 / Key / 模型）</summary>
+        <div class="ai-row">
+          <label>API 位址 <input id="aiBase" class="ai-input" style="width: 240px;"></label>
+          <label>API Key <input id="aiKey" class="ai-input" type="password" placeholder="sk-..." style="width: 200px;"></label>
+          <label>模型 <select id="aiModel"></select></label>
+          <button id="aiLoadModels" class="pane-btn">讀取模型</button>
+        </div>
+      </details>
+      <div class="ai-row">
+        <label>Log 來源
+          <select id="aiSource">
+            <option value="uart">📡 UART console</option>
+            <option value="adb">🤖 ADB console（目前分頁）</option>
+            <option value="selection">✂️ 選取的文字</option>
+            <option value="paste">📋 自己貼上</option>
+          </select>
+        </label>
+        <label>系統
+          <select id="aiOs">
+            <option value="auto">自動判斷</option>
+            <option value="linux">Linux / U-Boot</option>
+            <option value="rtos">RTOS（FreeRTOS / Zephyr / RT-Thread…）</option>
+          </select>
+        </label>
+        <label>送最後
+          <select id="aiLines">
+            <option value="100">100</option>
+            <option value="300">300</option>
+            <option value="600">600</option>
+            <option value="1000">1000</option>
+          </select> 行
+        </label>
+        <span id="aiSourceInfo" class="mono-note"></span>
+      </div>
+      <textarea id="aiPaste" class="ai-input" placeholder="貼上要分析的 log" style="display: none; margin-bottom: 10px;"></textarea>
+      <textarea id="aiQuestion" class="ai-input" placeholder="補充說明或問題（選填），例：板子每次開機到這裡就重開；改了 DTS 的 I2C 設定後才出現…"></textarea>
+      <div class="ai-row" style="margin-top: 10px; margin-bottom: 0;">
+        <button id="aiRunBtn" class="pane-btn" style="background: #1a5a3a; border-color: #2a8a5a; color: #80ffb0;">▶ 分析</button>
+        <button id="aiStopBtn" class="pane-btn" style="display: none;">■ 停止</button>
+        <button id="aiCopyBtn" class="pane-btn">📋 複製結果</button>
+        <span id="aiStatus"></span>
+      </div>
+      <pre id="aiOutput"></pre>
+    </div>
+
     <div class="panel">
       <div class="panel-head">
         <h2>Script Builder</h2>
@@ -5202,6 +5278,189 @@ document.addEventListener('DOMContentLoaded', () => {
       adbPushBtn.disabled = !isAdbConnected || !selectedAdbPushFile;
     }
   });
+
+  // ══════════════════════════════════════════════════════════════
+  // AI LOG ANALYSIS — company LAN LLM (OpenAI-compatible API, e.g. New API)
+  // ══════════════════════════════════════════════════════════════
+  (() => {
+    const $ = id => document.getElementById(id);
+    const AI_KEY = 'ai_log_settings';
+    const aiPanel = $('aiPanel'), aiOut = $('aiOutput'), aiStatus = $('aiStatus');
+    const s = { base: 'http://192.168.31.65:3000/v1', key: '', model: '', models: ['gpt-oss-20b', 'qwen3.8-27b'], os: 'auto', lines: '300' };
+    try { Object.assign(s, JSON.parse(localStorage.getItem(AI_KEY)) || {}); } catch {}
+    const save = () => { try { localStorage.setItem(AI_KEY, JSON.stringify(s)); } catch {} };
+    let selectionText = '';
+
+    const OS_HINT = {
+      auto: '先判斷這是 Linux kernel、Linux 使用者空間、Android、U-Boot 還是 RTOS（FreeRTOS、Zephyr、RT-Thread、ThreadX 等）的 log，再依該系統的特性分析。',
+      linux: 'Linux 分析重點：kernel oops / panic / BUG / WARNING 的 call trace 與出錯函式；driver probe 失敗及錯誤碼（把 -19、-110、-517 等 errno 換成 ENODEV、ETIMEDOUT、EPROBE_DEFER 等名稱並解釋）；device tree、clock、regulator、pinctrl 設定問題；檔案系統掛載失敗；OOM killer；segfault；systemd 服務失敗；U-Boot 開機階段錯誤。',
+      rtos: 'RTOS 分析重點：HardFault / BusFault / UsageFault / MemManage（解讀 CFSR、HFSR、MMFAR、BFAR 及 PC、LR、xPSR，說明 fault 類型和可能出錯的程式位置）；stack overflow（指出 task 名稱）；heap 不足；assert / configASSERT 失敗；watchdog reset 與 reset reason；在 ISR 中呼叫非 FromISR API、中斷優先權設定錯誤；死結與優先權反轉。若 log 中有 PC / LR 位址，提醒用 arm-none-eabi-addr2line 或 map 檔對照函式名稱。'
+    };
+    const SYSTEM = os =>
+      '你是嵌入式系統的資深除錯工程師，用繁體中文回答。' + OS_HINT[os] +
+      '\n回答格式：\n## 判斷\n系統類型，以及一句話說明最可能的問題\n## 關鍵錯誤行\n引用 log 原文中的關鍵行\n## 可能原因\n依可能性排序\n## 建議排查與修正步驟\n盡量給具體的指令或修改方式\n## 還需要的資訊\n若資訊不足以判斷，列出要再收集的 log 或指令\n' +
+      '只根據 log 內容推論，不確定的地方要明說，不要編造不存在的訊息。';
+
+    // ── settings ──
+    $('aiBase').value = s.base; $('aiKey').value = s.key;
+    $('aiOs').value = s.os; $('aiLines').value = s.lines;
+    function fillModels() {
+      $('aiModel').innerHTML = s.models.map(m => `<option>${escapeHtml(m)}</option>`).join('');
+      if (s.models.includes(s.model)) $('aiModel').value = s.model;
+    }
+    fillModels();
+    $('aiBase').addEventListener('change', () => { s.base = $('aiBase').value.trim(); save(); checkMixed(); });
+    $('aiKey').addEventListener('change', () => { s.key = cleanKey(); save(); });
+    $('aiModel').addEventListener('change', () => { s.model = $('aiModel').value; save(); });
+    $('aiOs').addEventListener('change', () => { s.os = $('aiOs').value; save(); });
+    $('aiLines').addEventListener('change', () => { s.lines = $('aiLines').value; save(); updateSourceInfo(); });
+    if (!s.key) $('aiSettingsBox').open = true;
+
+    function cleanKey() {
+      const k = $('aiKey').value.replace(/[\s　​-‍⁠﻿]/g, '');
+      $('aiKey').value = k;
+      return k;
+    }
+    const apiBase = () => $('aiBase').value.trim().replace(/\/+$/, '');
+    function headers() {
+      const k = cleanKey();
+      if (/[^\x21-\x7E]/.test(k)) throw new Error('KEYCHAR');
+      return { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + k };
+    }
+    const setStatus = (msg, cls = '') => { aiStatus.textContent = msg; aiStatus.className = cls; };
+
+    // HTTPS page (GitHub Pages) → http:// LAN server is "mixed content" and is blocked by default
+    function isMixed() { return location.protocol === 'https:' && /^http:/i.test(apiBase()); }
+    function checkMixed() {
+      const w = $('aiMixedWarn');
+      if (!isMixed()) { w.style.display = 'none'; return; }
+      w.style.display = 'block';
+      w.innerHTML = '🔒 這個頁面是 HTTPS，瀏覽器預設會擋它連到 <code>http://</code> 的內網伺服器。請擇一處理：<br>' +
+        '① Chrome / Edge：點網址列左邊的圖示 → <b>網站設定</b> → 把 <b>不安全的內容</b> 改成 <b>允許</b>，再重新整理；若跳出「存取區域網路裝置」的詢問，請選允許。<br>' +
+        '② 把 index.html 下載到電腦，直接開啟本機檔案使用。';
+    }
+    function explainError(e) {
+      const m = String((e && e.message) || e);
+      if (m === 'KEYCHAR') return 'API Key 裡有中文、全形或其他非英數字元，請清空後重新貼上（輸入法切到英文半形）。';
+      if (/Failed to fetch|NetworkError|Load failed/i.test(m))
+        return isMixed() ? '連線被瀏覽器擋住（HTTPS 頁面連 http 內網），請照上方紅框的方法處理。'
+                         : '連不上 LLM 伺服器：請確認已連上公司內網、API 位址正確；若都正確，可能是伺服器未開啟跨網域（CORS）。';
+      if (m.startsWith('401')) return 'API Key 錯誤或已失效（401）。';
+      if (m.startsWith('404')) return '找不到模型或網址錯誤（404）：' + m.slice(4, 200);
+      return '錯誤：' + m.slice(0, 300);
+    }
+
+    // ── source ──
+    const stripAnsi = t => t.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '').replace(/\r/g, '');
+    function sourceText() {
+      const src = $('aiSource').value;
+      if (src === 'uart') return getBaseText(ta);
+      if (src === 'adb') return getBaseText(activeAdbTab.el);
+      if (src === 'selection') return selectionText;
+      return $('aiPaste').value;
+    }
+    function takeLast(text) {
+      const n = +$('aiLines').value;
+      const lines = stripAnsi(text).split('\n');
+      while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+      return { text: lines.slice(-n).join('\n'), total: lines.length, sent: Math.min(n, lines.length) };
+    }
+    function updateSourceInfo() {
+      const src = $('aiSource').value;
+      $('aiPaste').style.display = src === 'paste' ? 'block' : 'none';
+      if (src === 'paste') { $('aiSourceInfo').textContent = ''; return; }
+      const t = sourceText();
+      if (!t.trim()) { $('aiSourceInfo').textContent = src === 'selection' ? '（沒有選取文字）' : '（目前沒有 log）'; return; }
+      const r = takeLast(t);
+      $('aiSourceInfo').textContent = r.total > r.sent ? `共 ${r.total} 行，會送最後 ${r.sent} 行` : `共 ${r.total} 行`;
+    }
+    $('aiSource').addEventListener('change', updateSourceInfo);
+
+    // 🧠 buttons on the UART / ADB bars: use the selection inside that console if there is one
+    document.querySelectorAll('.ai-open-btn').forEach(btn => {
+      btn.addEventListener('mousedown', e => e.preventDefault()); // keep the text selection
+      btn.addEventListener('click', () => {
+        const consoleEl = btn.dataset.src === 'uart' ? ta : activeAdbTab.el;
+        const sel = window.getSelection();
+        const picked = sel && !sel.isCollapsed && consoleEl.contains(sel.anchorNode) ? sel.toString() : '';
+        if (picked.trim()) { selectionText = picked; $('aiSource').value = 'selection'; }
+        else $('aiSource').value = btn.dataset.src;
+        aiPanel.style.display = 'block';
+        checkMixed(); updateSourceInfo();
+        aiPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
+    $('aiCloseBtn').addEventListener('click', () => { aiPanel.style.display = 'none'; });
+
+    // ── models ──
+    $('aiLoadModels').addEventListener('click', async () => {
+      try {
+        const r = await fetch(apiBase() + '/models', { headers: headers() });
+        if (!r.ok) throw new Error(r.status + ' ' + await r.text());
+        s.models = (await r.json()).data.map(m => m.id).sort();
+        save(); fillModels();
+        setStatus(`讀到 ${s.models.length} 個模型`, 'ok');
+      } catch (e) { setStatus(explainError(e), 'err'); }
+    });
+
+    // ── run (streaming) ──
+    let reader = null, stopped = false;
+    $('aiStopBtn').addEventListener('click', () => { stopped = true; if (reader) reader.cancel().catch(() => {}); });
+    $('aiRunBtn').addEventListener('click', async () => {
+      const raw = sourceText();
+      if (!raw.trim()) { setStatus('沒有可以分析的 log', 'err'); return; }
+      if (!$('aiKey').value.trim()) { $('aiSettingsBox').open = true; setStatus('請先在「伺服器設定」填入 API Key', 'err'); return; }
+      const r0 = takeLast(raw);
+      const q = $('aiQuestion').value.trim();
+      const user = (q ? '補充說明：' + q + '\n\n' : '') +
+        (r0.total > r0.sent ? `以下是 log 的最後 ${r0.sent} 行（共 ${r0.total} 行）：\n` : '以下是 log：\n') +
+        '```\n' + r0.text + '\n```';
+
+      aiOut.textContent = ''; stopped = false;
+      $('aiRunBtn').disabled = true; $('aiStopBtn').style.display = '';
+      setStatus('送出中…');
+      const t0 = Date.now(); let text = '';
+      try {
+        const r = await fetch(apiBase() + '/chat/completions', {
+          method: 'POST', headers: headers(),
+          body: JSON.stringify({
+            model: $('aiModel').value, stream: true, temperature: 0.2,
+            messages: [{ role: 'system', content: SYSTEM($('aiOs').value) }, { role: 'user', content: user }]
+          })
+        });
+        if (!r.ok) throw new Error(r.status + ' ' + await r.text());
+        reader = r.body.getReader();
+        const dec = new TextDecoder(); let buf = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split('\n'); buf = lines.pop();
+          for (const line of lines) {
+            if (!line.startsWith('data:')) continue;
+            const data = line.slice(5).trim();
+            if (data === '[DONE]') continue;
+            try {
+              const d = JSON.parse(data).choices?.[0]?.delta || {};
+              if (d.content) { text += d.content; aiOut.textContent = text; aiOut.scrollTop = aiOut.scrollHeight; setStatus('分析中…'); }
+              else if (d.reasoning_content || d.reasoning) setStatus('模型思考中…');
+            } catch {}
+          }
+        }
+        setStatus(stopped ? '已停止' : `完成（${((Date.now() - t0) / 1000).toFixed(1)} 秒，送出 ${r0.sent} 行）`, stopped ? '' : 'ok');
+      } catch (e) {
+        setStatus(stopped ? '已停止' : explainError(e), stopped ? '' : 'err');
+      } finally {
+        reader = null;
+        $('aiRunBtn').disabled = false; $('aiStopBtn').style.display = 'none';
+      }
+    });
+
+    $('aiCopyBtn').addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(aiOut.textContent); setStatus('已複製', 'ok'); }
+      catch { setStatus('複製失敗，請手動選取', 'err'); }
+    });
+  })();
 
   renderHistory();
 });
