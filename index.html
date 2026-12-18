@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Serial &amp; ADB Console v1.0.0</title>
+  <title>Serial &amp; ADB Console v1.1.0</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; }
 
@@ -793,6 +793,8 @@
     .ag-confirm .ai-row { margin-bottom: 0; }
     .ag-confirm .ag-ok { background: #5a3a10; border-color: #aa7a2a; color: #ffd080; }
     .ag-confirm.ag-done { opacity: .55; }
+    #agentNotes { width: 100%; min-height: 110px; resize: vertical; font-family: monospace; }
+    .ag-pb { color: #b0a0ff; font-size: 12px; padding: 2px 10px; }
     #agentInput { width: 100%; min-height: 54px; resize: vertical; font-family: inherit; }
     #agentStatus { font-size: 12px; color: #7a9ab0; }
     #agentStatus.err { color: #ff8080; } #agentStatus.ok { color: #80ffb0; }
@@ -816,7 +818,7 @@
       <div class="panel-head">
         <h2 id="consoleTitle">Console</h2>
         <!-- 版本：每次推新功能或修正就改這裡（也改上面的 <title>），並打同名的 git tag -->
-        <span class="app-ver" title="minicom 版本">v1.0.0</span>
+        <span class="app-ver" title="minicom 版本">v1.1.0</span>
         <button class="view-toggle" data-target="uart" title="Show/hide UART console &amp; script builder">📡 UART</button>
         <button class="view-toggle" data-target="adb" title="Show/hide ADB console &amp; script builder">🤖 ADB</button>
       </div>
@@ -1149,6 +1151,16 @@
         <input type="file" id="agentDsInput" multiple accept=".pdf,.txt,.md,.csv,.h,.c,.dts,.dtsi,.log,.json" style="display: none;">
         <span id="agentDsList" class="mono-note"></span>
       </div>
+      <details class="ai-settings" id="agentNotesBox">
+        <summary>📝 板子筆記（每次都會給 AI，而且最優先參考）<span id="agentNotesInfo" class="mono-note"></span></summary>
+        <textarea id="agentNotes" class="ai-input" placeholder="寫這塊板子的已知事實，AI 就不用每次重新猜。例：&#10;- SoC：Amlogic A311D，Android 11&#10;- 聲音：codec 是 ES8388，在 i2c-2 0x10；喇叭功放 enable = GPIOA_5（高電位開）&#10;- 播放用 tinyplay -D 0 -d 0；mixer 路徑照 /vendor/etc/mixer_paths.xml 的 speaker&#10;- LED 不用管"></textarea>
+        <div class="ai-row" style="margin: 6px 0 0;">
+          <button id="agentNotesExport" class="pane-btn" title="把筆記存成 .md 檔（可以放到共用資料夾或雲端硬碟）">💾 匯出筆記</button>
+          <button id="agentNotesImport" class="pane-btn" title="從 .md / .txt 檔讀回筆記">📂 匯入筆記</button>
+          <input type="file" id="agentNotesFile" accept=".md,.txt" style="display: none;">
+          <span class="mono-note">筆記只存在這個瀏覽器裡；換電腦、換瀏覽器或清除網站資料前，記得先匯出。</span>
+        </div>
+      </details>
       <div id="agentLog"></div>
       <textarea id="agentInput" class="ai-input" placeholder="問題或要它做的事（Ctrl+Enter 送出），例：I2C-2 上的 0x1a codec 沒有聲音，幫我查；照 datasheet 把 PMIC 的 BUCK2 調到 0.9V；為什麼 wlan0 起不來"></textarea>
       <div class="ai-row" style="margin-top: 10px; margin-bottom: 0;">
@@ -5549,6 +5561,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let deviceProfile = '';      // output of 🔍 探索裝置
     const datasheets = [];       // { name, pages: [text] }
     let agEmptyRetried = false;
+    const agPending = [];   // what the user typed while the agent was working: given to it at the next step
     let agBusy = false, agStop = false, agAbort = null, agStream = null, agSeq = 0;
     const MAX_STEPS = 30, OUT_CAP = 6000;
 
@@ -5644,7 +5657,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const row = document.createElement('div'); row.className = 'ai-row';
         const ok = document.createElement('button'); ok.className = 'pane-btn ag-ok'; ok.textContent = '▶ 執行';
         const no = document.createElement('button'); no.className = 'pane-btn'; no.textContent = '✕ 不要執行';
-        const note = document.createElement('input'); note.className = 'ai-input'; note.placeholder = '（選填）告訴 AI 為什麼不要，或要它改做什麼';
+        const note = document.createElement('input'); note.className = 'ai-input'; note.placeholder = '（選填）想跟 AI 說的話：按「執行」或「不要執行」都會一起告訴它';
         note.style.flex = '1';
         row.append(ok, no, note);
         box.append(t, inp, row);
@@ -5652,7 +5665,7 @@ document.addEventListener('DOMContentLoaded', () => {
         agentLogEl.scrollTop = agentLogEl.scrollHeight;
         agStatus('等你確認…');
         const finish = r => { box.classList.add('ag-done'); ok.disabled = no.disabled = inp.disabled = note.disabled = true; resolve(r); };
-        ok.onclick = () => finish({ run: true, cmd: inp.value.trim(), edited: inp.value.trim() !== cmd });
+        ok.onclick = () => finish({ run: true, cmd: inp.value.trim(), edited: inp.value.trim() !== cmd, note: note.value.trim() });
         no.onclick = () => finish({ run: false, note: note.value.trim() });
         agConfirm.cancel = () => finish({ run: false, note: '使用者按了停止' });
       });
@@ -5824,6 +5837,119 @@ document.addEventListener('DOMContentLoaded', () => {
       try { await probe(); } finally { agBusy = false; setBusy(false); agStatus(''); }
     });
 
+
+    // ── built-in troubleshooting playbooks: only the ones matching the question go into the prompt ──
+    const PLAYBOOKS = [
+      { name: '聲音／音訊', kw: /聲音|音效|喇叭|揚聲器|音量|播放|放音|錄音|麥克風|耳機|靜音|沒聲|出聲|音訊|codec|audio|sound|speaker|spk|\bmic\b|microphone|headphone|headset|alsa|tinymix|tinyplay|amixer|aplay|arecord|i2s|tdm|pcm|dai|asoc|dapm|\bamp\b|功放|\bpa\b/i, text:
+`- 先確認音效卡：cat /proc/asound/cards; cat /proc/asound/pcm; ls -l /dev/snd
+- kernel：dmesg | grep -i -E "asoc|snd|sound|codec|i2s|tdm|sai|dai|audio"（codec probe 失敗、-517 defer、DAI 格式錯）
+- mixer：Android 用 tinymix（看全部、找 Speaker/SPK/DAC/PA/HP/Output 相關的 switch 和 volume），Linux 用 amixer -c 0 contents。Android 的正常路由寫在 /vendor/etc/mixer_paths*.xml（grep -l speaker /vendor/etc/mixer_paths*.xml），照裡面的 path 設 tinymix
+- 播放測試：tinyplay <wav> -D <card> -d <device>（Android 可以找 /system/media/audio 或 /product/media/audio 下的音效 .ogg 不能直接 tinyplay，要 wav）；Linux 用 speaker-test -D hw:0,0 -c 2 -t sine 或 aplay -D hw:0,0 <wav>；播放時 cat /proc/asound/card0/pcm0p/sub0/status 要是 RUNNING
+- Android 層：dumpsys media.audio_flinger（輸出裝置、是否 standby）、dumpsys audio | grep -i -E "mute|volume|device"；調音量 cmd media_session volume --stream 3 --set 10 或 input keyevent 24；logcat -d | grep -i -E "audio|tinyalsa|AudioFlinger|hal" | tail -80
+- 硬體：codec 在哪條 I2C（cat /sys/bus/i2c/devices/*/name）、功放 enable／mute GPIO（cat /sys/kernel/debug/gpio）、DAPM 狀態 ls /sys/kernel/debug/asoc/、MCLK/BCLK 時脈 grep -i -E "i2s|mclk|aud|sai" /sys/kernel/debug/clk/clk_summary
+- 常見原因：mixer 路徑沒開或靜音、功放沒 enable、codec 沒 probe 到（I2C 不通、reset/電源沒開）、MCLK 沒出來、DAI 格式／主從設定不合、HAL 選錯 card/device` },
+      { name: 'LED', kw: /\bled|燈|指示燈|背光燈/i, text:
+`- ls /sys/class/leds; cat /sys/class/leds/*/trigger（[ ] 括起來的是目前的 trigger）；亮度 brightness / max_brightness
+- 沒有 /sys/class/leds 的話看 GPIO（/sys/kernel/debug/gpio）或 PWM（/sys/class/pwm）` },
+      { name: '顯示／背光／觸控', kw: /螢幕|顯示|畫面|背光|亮度|黑屏|花屏|display|panel|lcd|mipi|dsi|hdmi|edp|drm|backlight|fb\d|touch|觸控|tp\b/i, text:
+`- DRM：ls /sys/class/drm; cat /sys/class/drm/*/status; cat /sys/kernel/debug/dri/0/state（或 summary）；modetest -c 看 connector/mode
+- 背光：ls /sys/class/backlight; cat .../brightness .../max_brightness .../bl_power
+- dmesg | grep -i -E "drm|dsi|panel|hdmi|edp|backlight|fb"；Android：dumpsys SurfaceFlinger | head -60; dumpsys display | grep -i -E "state|brightness"
+- 觸控：getevent -lp（Android）/ cat /proc/bus/input/devices；dmesg | grep -i -E "touch|ts|i2c"
+- 常見原因：panel 電源／reset GPIO、背光 PWM／enable、DSI 時序與 DT 不合、HPD 沒偵測到` },
+      { name: 'Wi-Fi／網路', kw: /wifi|wi-fi|wlan|無線|ssid|wpa|網路|ethernet|eth\d|乙太|ip\b|dhcp|ping|連不上/i, text:
+`- ip -br link; ip -br addr; ip route；dmesg | grep -i -E "wlan|wifi|sdio|pcie|firmware|brcm|rtw|ath|mt76|eth|phy"
+- Wi-Fi：iw dev; iw dev wlan0 link; wpa_cli -i wlan0 status；Android：dumpsys wifi | head -80; cmd wifi status；logcat -d | grep -i -E "wifi|wpa_supplicant|hal" | tail -80
+- 韌體：dmesg 找 firmware load fail；ls /vendor/firmware /lib/firmware
+- 乙太網路：ethtool eth0；cat /sys/class/net/eth0/carrier；PHY 是否 link up
+- 常見原因：韌體／NVRAM 找不到、SDIO/PCIe 沒列舉、WL_REG_ON 等 enable GPIO、國碼／rfkill（rfkill list 或 cat /sys/class/rfkill/*/state）` },
+      { name: '藍牙', kw: /藍牙|bluetooth|\bbt\b|hci|ble/i, text:
+`- hciconfig -a 或 btmgmt info；dmesg | grep -i -E "bluetooth|hci|uart|btusb"；rfkill
+- Android：dumpsys bluetooth_manager | head -80；logcat -d | grep -i -E "bluetooth|bt_" | tail -80
+- 常見原因：UART 鮑率／流控、BT_REG_ON GPIO、韌體 patch 沒載入` },
+      { name: 'USB', kw: /usb|otg|typec|type-c|adb 連不上|gadget|hub/i, text:
+`- lsusb; ls /sys/bus/usb/devices; cat /sys/kernel/debug/usb/devices；dmesg | grep -i -E "usb|xhci|ehci|dwc|musb|otg|typec"
+- 角色：ls /sys/class/usb_role; cat /sys/class/usb_role/*/role；Type-C：ls /sys/class/typec
+- gadget：ls /sys/kernel/config/usb_gadget；Android：getprop sys.usb.config / sys.usb.state
+- 常見原因：VBUS 沒供電、ID/role 判斷錯、PHY 時脈、dr_mode 設定` },
+      { name: 'I2C／SPI／暫存器', kw: /i2c|spi|暫存器|register|reg\b|devmem|regmap|寫入|讀取|address|位址/i, text:
+`- I2C：ls /sys/bus/i2c/devices; cat /sys/bus/i2c/devices/*/name；i2cdetect -l；i2cdetect -y <bus>（UU = 被 driver 佔用）；i2cget -y <bus> <addr> <reg>；被 driver 佔用時加 -f 要先問使用者
+- regmap：ls /sys/kernel/debug/regmap/; cat /sys/kernel/debug/regmap/<dev>/registers
+- SPI：ls /sys/bus/spi/devices；spidev_test
+- MMIO：devmem <phys_addr> 32 讀；位址用 datasheet 的 base + offset，先確認 /proc/iomem 裡有這段；寫之前先讀原值
+- 常見原因：位址／bus 錯、裝置沒上電或在 reset、pinmux 沒設成 I2C、上拉電阻` },
+      { name: 'GPIO／pinmux', kw: /gpio|pinmux|pinctrl|腳位|拉高|拉低|high|low|中斷|irq/i, text:
+`- cat /sys/kernel/debug/gpio（目前方向和值、被誰佔用）；gpiodetect; gpioinfo；gpioget <chip> <line>
+- pinmux：ls /sys/kernel/debug/pinctrl/; cat /sys/kernel/debug/pinctrl/*/pinmux-pins | grep -i <pin>
+- 中斷：cat /proc/interrupts
+- 改值（gpioset 或 echo 到 /sys/class/gpio）會改變硬體，要先確認是哪個 pin、接到什麼` },
+      { name: '電源／PMIC／穩壓器／時脈', kw: /電源|電壓|pmic|regulator|buck|ldo|power|vdd|供電|clock|時脈|clk|休眠|suspend|resume|待機/i, text:
+`- 穩壓器：cat /sys/kernel/debug/regulator/regulator_summary（或 ls /sys/class/regulator; cat .../name .../microvolts .../state）
+- 時脈：cat /sys/kernel/debug/clk/clk_summary | grep -i <name>
+- 電池／充電：ls /sys/class/power_supply; cat /sys/class/power_supply/*/uevent
+- 休眠：cat /sys/power/state; cat /sys/kernel/debug/wakeup_sources；Android：dumpsys suspend_control_internal 或 dumpsys power
+- PMIC 暫存器：先找 regmap（/sys/kernel/debug/regmap/），改電壓前一定要對照 datasheet 的範圍` },
+      { name: '溫度／效能', kw: /溫度|過熱|thermal|temp|cpufreq|頻率|降頻|卡頓|lag|效能|cpu 使用|loading|負載/i, text:
+`- 溫度：for z in /sys/class/thermal/thermal_zone*; do echo $(cat $z/type) $(cat $z/temp); done
+- CPU 頻率：cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq；governor：scaling_governor
+- 負載：top -b -n 1 | head -25；cat /proc/loadavg；Android：dumpsys cpuinfo | head -30` },
+      { name: '儲存／檔案系統', kw: /emmc|mmc|sd 卡|sdcard|ufs|nand|flash|分割|partition|mount|掛載|檔案系統|唯讀|read-only|空間/i, text:
+`- cat /proc/partitions; ls -l /dev/block/by-name 2>/dev/null（Android）; mount; df -h
+- dmesg | grep -i -E "mmc|ufs|nand|ext4|f2fs|ubi|I/O error"
+- remount、寫 block 裝置都會改變板子，要先確認` },
+      { name: '相機／影像', kw: /相機|camera|鏡頭|sensor|v4l2|isp|csi|mipi-csi|影像/i, text:
+`- ls /dev/video* /dev/media*; v4l2-ctl --list-devices; media-ctl -p
+- dmesg | grep -i -E "camera|csi|isp|sensor|v4l|vin"；Android：dumpsys media.camera | head -60
+- 常見原因：sensor I2C 不通（reset/pwdn GPIO、MCLK）、CSI lane 數與 DT 不合` },
+      { name: '開機／kernel／U-Boot', kw: /開機|boot|u-boot|uboot|kernel|panic|oops|重開|reboot|卡住|hang|dts|device tree|dtb|模組|module|driver|probe/i, text:
+`- dmesg | head -80（開機早期）；dmesg | grep -i -E "error|fail|defer|-517|-110|-19|panic|oops|warn" | head -60
+- driver 綁定：ls /sys/bus/platform/drivers/<name>；cat /sys/kernel/debug/devices_deferred（卡在 defer 的裝置）
+- device tree：ls /proc/device-tree；dtc -I fs /proc/device-tree 2>/dev/null | grep -A20 <node>（沒有 dtc 就直接 cat 屬性檔案）
+- U-Boot：printenv bootcmd bootargs；bdinfo；version` },
+      { name: 'Android 系統', kw: /android|app|apk|logcat|dumpsys|selinux|avc|property|service|hal|crash|anr|閃退/i, text:
+`- logcat -d -b all | tail -200；logcat -d | grep -i -E "fatal|crash|anr|avc: denied" | tail -60
+- 服務：dumpsys -l；service list；getprop | grep -i <keyword>；init 服務狀態 getprop | grep init.svc
+- SELinux：getenforce；dmesg | grep avc 或 logcat -d | grep avc（不要自己 setenforce 0，要先問）` },
+    ];
+    function pickPlaybooks(q) {
+      return PLAYBOOKS.filter(p => p.kw.test(q)).slice(0, 3);
+    }
+    let agTopic = [];   // playbooks for the current conversation (from the questions asked so far)
+
+    const NOTES_KEY = 'ai_agent_notes';
+    try { $('agentNotes').value = localStorage.getItem(NOTES_KEY) || ''; } catch {}
+    const notesInfo = () => { const n = $('agentNotes').value.trim(); $('agentNotesInfo').textContent = n ? `　（${n.split('\n').length} 行）` : '　（還沒有）'; };
+    notesInfo();
+    $('agentNotes').addEventListener('input', () => { try { localStorage.setItem(NOTES_KEY, $('agentNotes').value); } catch {} notesInfo(); });
+    $('agentNotesExport').addEventListener('click', () => {
+      const text = $('agentNotes').value;
+      if (!text.trim()) { agStatus('筆記是空的', 'err'); return; }
+      const d = new Date(), pad = n => String(n).padStart(2, '0');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text.replace(/\n?$/, '\n')], { type: 'text/markdown' }));
+      a.download = `minicom-notes-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.md`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      agStatus('已匯出筆記', 'ok');
+    });
+    $('agentNotesImport').addEventListener('click', () => { $('agentNotesFile').value = ''; $('agentNotesFile').click(); });
+    $('agentNotesFile').addEventListener('change', async e => {
+      const f = e.target.files[0];
+      if (!f) return;
+      const text = (await f.text()).replace(/\s+$/, '');
+      const cur = $('agentNotes').value.trim();
+      if (cur && !confirm(`要用「${f.name}」取代目前的筆記嗎？\n\n按「確定」= 取代\n按「取消」= 加在目前筆記的後面`)) $('agentNotes').value = cur + '\n' + text;
+      else $('agentNotes').value = text;
+      $('agentNotes').dispatchEvent(new Event('input'));
+      $('agentNotesBox').open = true;
+      agStatus(`已匯入 ${f.name}`, 'ok');
+    });
+    function addNotes(lines) {
+      const cur = $('agentNotes').value.replace(/\s+$/, '');
+      $('agentNotes').value = (cur ? cur + '\n' : '') + lines.join('\n');
+      $('agentNotes').dispatchEvent(new Event('input'));
+    }
+
     // ── prompt ──
     function systemPrompt() {
       const conn = [
@@ -5849,13 +5975,18 @@ ${conn}
 不需要再呼叫工具時，直接寫最後的回答（不要有 <tool>）。
 
 ## 規則
+- 先判斷使用者要處理的是哪個子系統（例如「開聲音」= 音訊輸出：音效卡、mixer、codec、功放，不是 LED），只查跟它有關的東西；探索結果裡無關的介面不要去碰。不確定使用者指的是什麼就先問。
+- 有「板子筆記」的話，裡面寫的是使用者確認過的事實，優先照著做，不要再去猜。
 - 先查清楚再動手：先用唯讀指令了解狀況（uname、/proc、/sys、dmesg、getprop、dumpsys、logcat -d、i2cdetect -y、devmem 讀、debugfs 的 clk_summary / gpio / pinctrl / regmap 等）。
 - 會改變板子的指令（寫暫存器 devmem ADDR W VALUE、i2cset、echo > /sys、rm、dd、mount、setprop、reboot、燒錄、U-Boot 的 mw / setenv / saveenv…）會先讓使用者確認；一次只做一個改變，說明目的，做完要讀回來驗證。改暫存器前先讀出原值並記下來，方便還原。
 - 不要跑不會結束的指令（logcat 要加 -d、top 要加 -n 1、cat /dev/xxx 不要用、ping 加 -c）。輸出太長就用 grep / head / tail。
 - 需要 root 時先看 id；adb 可以試 su -c "…"。
 - datasheet 的內容以 ds_search / ds_page 查到的為準，不要憑記憶編造暫存器位址或位元定義；位址要寫清楚是 physical base + offset。
 - 使用者使用的板子不在你的訓練資料裡的話，就靠指令查，不要猜。
-- 最後回答：## 結論（找到什麼）、## 做了哪些改變（沒有就寫沒有；有的話附還原方式）、## 建議（下一步、要改的 code / DTS / 設定）。` +
+- 最後回答：## 結論（找到什麼）、## 做了哪些改變（沒有就寫沒有；有的話附還原方式）、## 建議（下一步、要改的 code / DTS / 設定）。
+- 如果這次查到了值得記下來的板子事實（例如 codec 型號與 I2C 位址、功放 GPIO、正確的 mixer 設定、哪個指令能出聲），在最後加一段「## 建議加入板子筆記」，每行一條「- ...」，只寫確認過的事實。` +
+        ($('agentNotes').value.trim() ? `\n\n## 板子筆記（使用者寫的，最優先參考）\n${$('agentNotes').value.trim().slice(0, 6000)}` : '') +
+        (agTopic.length ? `\n\n## 這個問題相關的排查手冊\n${agTopic.map(p => `### ${p.name}\n${p.text}`).join('\n\n')}` : '') +
         (deviceProfile ? `\n\n## 裝置資訊（探索結果）\n${deviceProfile}` : '') +
         (datasheets.length ? `\n\n## 使用者給的 datasheet\n${datasheets.map((d, i) => `[${i + 1}] ${d.name}（${d.pages.length} 頁）`).join('\n')}` : '');
     }
@@ -5948,19 +6079,21 @@ ${conn}
           const via = t.tool;
           if (via === 'adb' && !useAdb()) return `ADB 不能用（${isAdbConnected ? '使用者設定只用 UART' : '沒有連線'}）。`;
           if (via === 'uart' && !useUart()) return `UART 不能用（${isConnected ? '使用者設定只用 ADB' : '沒有連線'}）。`;
-          let cmd = String(t.cmd ?? '');
+          let cmd = String(t.cmd ?? ''), said = '';
           if (needsConfirm(cmd)) {
             const c = await agConfirm(via, cmd, why);
             if (!c.run) return `使用者沒有讓你執行這個指令。${c.note ? '使用者說：' + c.note : ''}`;
+            if (c.edited) agAdd('ag-info', `使用者把指令改成：${c.cmd}`);
+            if (c.note) { agAdd('ag-user', c.note); said = `\n[使用者在確認時說] ${c.note}`; }
+            said = (c.edited ? `\n[使用者把你的指令改成上面這行才執行；原本是：${cmd}]` : '') + said;
             cmd = c.cmd;
-            if (c.edited) agAdd('ag-info', `使用者改成：${cmd}`);
           }
           const wait = t.wait === 'idle' || t.wait === 'marker' ? t.wait : ag.uartWait;
           const step = agAddStep(via, cmd || '（只收輸出）');
           agStatus(`執行中：${cmd.slice(0, 60)}`);
           const r = via === 'adb' ? await adbRun(cmd, num(t.timeout, 20, 300)) : await uartRun(cmd, num(t.timeout, 10, 300), wait);
           step.done(clip(r.out), r.note);
-          return `$ ${cmd}\n${clip(r.out) || '（沒有輸出）'}${r.note ? `\n[${r.note}]` : ''}`;
+          return `$ ${cmd}\n${clip(r.out) || '（沒有輸出）'}${r.note ? `\n[${r.note}]` : ''}${said}`;
         }
         case 'uart_ctrl_c':
           if (!useUart()) return 'UART 不能用。';
@@ -5974,17 +6107,31 @@ ${conn}
     }
 
     function setBusy(on) {
-      $('agentSendBtn').disabled = on; $('agentProbeBtn').disabled = on;
+      $('agentSendBtn').textContent = on ? '💬 插話' : '▶ 送出';
+      $('agentSendBtn').title = on ? 'AI 正在做事：你說的話會在它做完目前這一步時交給它' : '';
+      $('agentProbeBtn').disabled = on;
       $('agentStopBtn').style.display = on ? '' : 'none';
+    }
+    function takePending() {
+      return agPending.length ? `\n\n[使用者剛剛插話，請優先照這個調整]\n${agPending.splice(0).join('\n')}` : '';
     }
     async function agentSend() {
       const q = $('agentInput').value.trim();
-      if (!q || agBusy) return;
+      if (!q) return;
+      if (agBusy) {
+        agPending.push(q);
+        $('agentInput').value = '';
+        agAdd('ag-user', q + '\n（AI 做完目前這一步就會看到）');
+        return;
+      }
       if (!$('aiKey').value.trim()) { $('aiSettingsBox').open = true; aiPanel.style.display = 'block'; agStatus('請先在「AI Log 分析」的伺服器設定填入 API Key', 'err'); return; }
       $('agentInput').value = '';
       agBusy = true; agStop = false; setBusy(true);
       agAdd('ag-user', q);
       agEmptyRetried = false;
+      for (const p of pickPlaybooks(q)) if (!agTopic.includes(p)) agTopic.push(p);
+      agTopic = agTopic.slice(-3);
+      if (agTopic.length) agAdd('ag-pb', '📘 參考排查手冊：' + agTopic.map(p => p.name).join('、'));
       try {
         if (!deviceProfile && (useAdb() || useUart())) await probe();
         agHistory.push({ role: 'user', content: q });
@@ -6009,10 +6156,24 @@ ${conn}
           const tool = parseTool(text);
           const shown = text.replace(/<tool>[\s\S]*?(<\/tool>|$)/g, '').trim();
           if (shown) bubble.textContent = shown; else bubble.remove();
-          if (!tool) { agStatus('完成', 'ok'); return; }
-          if (tool.bad) { agHistory.push({ role: 'user', content: '[工具結果]\n<tool> 裡面不是正確的 JSON，請重新送一次。' }); continue; }
+          if (!tool && agPending.length) {   // it was about to stop, but the user said something meanwhile
+            agHistory.push({ role: 'user', content: takePending().trim() });
+            continue;
+          }
+          if (!tool) {
+            const m = shown.match(/##\s*建議加入板子筆記\s*\n([\s\S]*?)(\n##\s|$)/);
+            const lines = m ? m[1].split('\n').map(l => l.trim()).filter(l => /^[-*•]/.test(l)).map(l => '- ' + l.replace(/^[-*•]\s*/, '')) : [];
+            if (lines.length) {
+              const b = document.createElement('button');
+              b.className = 'pane-btn'; b.textContent = `📝 把這 ${lines.length} 條加到板子筆記`;
+              b.onclick = () => { addNotes(lines); b.disabled = true; b.textContent = '📝 已加到板子筆記'; $('agentNotesBox').open = true; };
+              agentLogEl.appendChild(b); agentLogEl.scrollTop = agentLogEl.scrollHeight;
+            }
+            agStatus('完成', 'ok'); return;
+          }
+          if (tool.bad) { agHistory.push({ role: 'user', content: '[工具結果]\n<tool> 裡面不是正確的 JSON，請重新送一次。' + takePending() }); continue; }
           const result = await runTool(tool, shown);
-          agHistory.push({ role: 'user', content: '[工具結果]\n' + result });
+          agHistory.push({ role: 'user', content: '[工具結果]\n' + result + takePending() });
         }
         if (agStop) agStatus('已停止');
         else { agAdd('ag-info', `已經連續做了 ${MAX_STEPS} 步。要繼續的話，輸入「繼續」。`); agStatus(''); }
@@ -6020,6 +6181,7 @@ ${conn}
         agStatus(agStop ? '已停止' : explainError(e), agStop ? '' : 'err');
       } finally {
         agBusy = false; agAbort = null; setBusy(false);
+        if (agPending.length) $('agentInput').value = agPending.splice(0).join('\n');   // not delivered: put back in the box
       }
     }
     $('agentSendBtn').addEventListener('click', agentSend);
@@ -6032,7 +6194,7 @@ ${conn}
     });
     $('agentResetBtn').addEventListener('click', () => {
       if (agBusy) return;
-      agHistory = []; agentLogEl.textContent = ''; agStatus('新對話（裝置資訊和 datasheet 保留）');
+      agHistory = []; agTopic = []; agentLogEl.textContent = ''; agStatus('新對話（裝置資訊和 datasheet 保留）');
     });
     $('agentForgetBtn').addEventListener('click', () => {
       if (agBusy) return;
