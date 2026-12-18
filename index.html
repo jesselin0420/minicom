@@ -1140,6 +1140,7 @@
             <option value="idle">U-Boot / RTOS / 其他（一段時間沒輸出就算結束）</option>
           </select>
         </label>
+        <label>模型 <select id="agentModel"></select></label>
         <button id="agentProbeBtn" class="pane-btn" title="重新收集這台的資訊：系統、介面（i2c / spi / gpio…）、有哪些工具">🔍 探索裝置</button>
         <button id="agentDsBtn" class="pane-btn" title="加入 datasheet / 手冊（PDF、txt、.h、dts…），AI 會自己搜尋需要的暫存器說明">📄 加入 datasheet</button>
         <input type="file" id="agentDsInput" multiple accept=".pdf,.txt,.md,.csv,.h,.c,.dts,.dtsi,.log,.json" style="display: none;">
@@ -5366,13 +5367,16 @@ document.addEventListener('DOMContentLoaded', () => {
     $('aiBase').value = s.base; $('aiKey').value = s.key;
     $('aiOs').value = s.os; $('aiLines').value = s.lines;
     function fillModels() {
-      $('aiModel').innerHTML = s.models.map(m => `<option>${escapeHtml(m)}</option>`).join('');
-      if (s.models.includes(s.model)) $('aiModel').value = s.model;
+      const opts = s.models.map(m => `<option>${escapeHtml(m)}</option>`).join('');
+      $('aiModel').innerHTML = opts;
+      $('agentModel').innerHTML = opts;
+      if (s.models.includes(s.model)) $('aiModel').value = $('agentModel').value = s.model;
     }
     fillModels();
     $('aiBase').addEventListener('change', () => { s.base = $('aiBase').value.trim(); save(); checkMixed(); });
     $('aiKey').addEventListener('change', () => { s.key = cleanKey(); save(); });
-    $('aiModel').addEventListener('change', () => { s.model = $('aiModel').value; save(); });
+    $('aiModel').addEventListener('change', () => { s.model = $('agentModel').value = $('aiModel').value; save(); });
+    $('agentModel').addEventListener('change', () => { s.model = $('aiModel').value = $('agentModel').value; save(); });
     $('aiOs').addEventListener('change', () => { s.os = $('aiOs').value; save(); });
     $('aiLines').addEventListener('change', () => { s.lines = $('aiLines').value; save(); updateSourceInfo(); });
     if (!s.key) $('aiSettingsBox').open = true;
@@ -5541,6 +5545,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let agHistory = [];          // chat messages after the system prompt
     let deviceProfile = '';      // output of 🔍 探索裝置
     const datasheets = [];       // { name, pages: [text] }
+    let agEmptyRetried = false;
     let agBusy = false, agStop = false, agAbort = null, agStream = null, agSeq = 0;
     const MAX_STEPS = 30, OUT_CAP = 6000;
 
@@ -5874,7 +5879,27 @@ ${conn}
       });
       if (!r.ok) throw new Error(r.status + ' ' + await r.text());
       const rd = r.body.getReader(), dec = new TextDecoder();
-      let buf = '', text = '';
+      let buf = '', text = '', think = '', finish = '';
+      const calls = [];   // native tool calls (some servers / models use them even without a tools list)
+      const handle = j => {
+        const c = j.choices?.[0];
+        if (!c) return;
+        if (c.finish_reason) finish = c.finish_reason;
+        const d = c.delta || c.message || {};
+        if (d.content) {
+          text += d.content;
+          bubble.textContent = text.replace(/<tool>[\s\S]*$/, '').trim() || '…';
+          agentLogEl.scrollTop = agentLogEl.scrollHeight; agStatus('AI 回覆中…');
+        }
+        const th = d.reasoning_content || d.reasoning;
+        if (th) { think += th; agStatus(`AI 思考中…（${think.length} 字）`); }
+        for (const tc of d.tool_calls || []) {
+          const k = tc.index ?? calls.length;
+          calls[k] = calls[k] || { name: '', args: '' };
+          if (tc.function?.name) calls[k].name += tc.function.name;
+          if (tc.function?.arguments) calls[k].args += tc.function.arguments;
+        }
+      };
       while (true) {
         const { done, value } = await rd.read();
         if (done) break;
@@ -5884,12 +5909,26 @@ ${conn}
           if (!line.startsWith('data:')) continue;
           const data = line.slice(5).trim();
           if (data === '[DONE]') continue;
-          try {
-            const d = JSON.parse(data).choices?.[0]?.delta || {};
-            if (d.content) { text += d.content; bubble.textContent = text.replace(/<tool>[\s\S]*$/, '').trim() || '…'; agentLogEl.scrollTop = agentLogEl.scrollHeight; agStatus('AI 回覆中…'); }
-            else if (d.reasoning_content || d.reasoning) agStatus('AI 思考中…');
-          } catch {}
+          try { handle(JSON.parse(data)); } catch {}
         }
+      }
+      try { if (buf.trim().startsWith('{')) handle(JSON.parse(buf)); } catch {}   // server ignored stream:true
+      // a native tool call → same text protocol
+      if (!/<tool>/.test(text) && calls.length) {
+        const c = calls.find(Boolean);
+        let args = {}; try { args = JSON.parse(c.args || '{}'); } catch {}
+        const name = c.name.replace(/^.*\./, '');
+        text += `\n<tool>${JSON.stringify({ tool: args.tool || name, ...args })}</tool>`;
+      }
+      // the answer / tool call ended up in the "thinking" part only
+      if (!text.trim() && think.trim()) {
+        if (/<tool>/.test(think)) text = think.slice(think.lastIndexOf('<tool>'));
+        else text = '';
+      }
+      if (!text.trim()) {
+        const err = new Error('EMPTY');
+        err.finish = finish; err.think = think;
+        throw err;
       }
       return text;
     }
@@ -5942,6 +5981,7 @@ ${conn}
       $('agentInput').value = '';
       agBusy = true; agStop = false; setBusy(true);
       agAdd('ag-user', q);
+      agEmptyRetried = false;
       try {
         if (!deviceProfile && (useAdb() || useUart())) await probe();
         agHistory.push({ role: 'user', content: q });
@@ -5949,7 +5989,19 @@ ${conn}
           trimHistory();
           const bubble = agAdd('ag-ai', '…');
           agStatus('送出中…');
-          const text = await callModel(bubble);
+          let text;
+          try { text = await callModel(bubble); }
+          catch (e) {
+            if (e.message !== 'EMPTY') throw e;
+            bubble.remove();
+            agAdd('ag-err', `模型沒有回覆內容（finish_reason：${e.finish || '無'}${e.think ? `，只有思考過程 ${e.think.length} 字` : ''}）。` +
+              (step === 0 || !agEmptyRetried ? '再問一次…' : '請換一個模型試試（面板上的「模型」）。'));
+            if (e.think) agAdd('ag-info', '思考過程最後一段：\n' + e.think.slice(-800));
+            if (agEmptyRetried) { agStatus('模型沒有回覆內容', 'err'); return; }
+            agEmptyRetried = true;
+            agHistory.push({ role: 'user', content: '（你上一則回覆是空的。請直接回答，或依照規定的格式在最後放一個 <tool>{...}</tool>。）' });
+            continue;
+          }
           agHistory.push({ role: 'assistant', content: text });
           const tool = parseTool(text);
           const shown = text.replace(/<tool>[\s\S]*?(<\/tool>|$)/g, '').trim();
