@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Serial &amp; ADB Console v1.3.1</title>
+  <title>Serial &amp; ADB Console v1.3.2</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; }
 
@@ -831,7 +831,7 @@
       <div class="panel-head">
         <h2 id="consoleTitle">Console</h2>
         <!-- 版本：每次推新功能或修正就改這裡（也改上面的 <title>），並打同名的 git tag -->
-        <span class="app-ver" title="minicom 版本">v1.3.1</span>
+        <span class="app-ver" title="minicom 版本">v1.3.2</span>
         <button class="view-toggle" data-target="uart" title="Show/hide UART console &amp; script builder">📡 UART</button>
         <button class="view-toggle" data-target="adb" title="Show/hide ADB console &amp; script builder">🤖 ADB</button>
       </div>
@@ -1160,8 +1160,8 @@
         </label>
         <label>模型 <select id="agentModel"></select></label>
         <button id="agentProbeBtn" class="pane-btn" title="重新收集這台的資訊：系統、介面（i2c / spi / gpio…）、有哪些工具">🔍 探索裝置</button>
-        <button id="agentDsBtn" class="pane-btn" title="加入 datasheet / 手冊（PDF、txt、.h、dts…），AI 會自己搜尋需要的暫存器說明">📄 加入 datasheet</button>
-        <input type="file" id="agentDsInput" multiple accept=".pdf,.txt,.md,.csv,.h,.c,.dts,.dtsi,.log,.json" style="display: none;">
+        <button id="agentDsBtn" class="pane-btn" title="加入 datasheet / 手冊（PDF、Excel、txt、.h、dts…），AI 會自己搜尋需要的暫存器說明">📄 加入 datasheet</button>
+        <input type="file" id="agentDsInput" multiple accept=".pdf,.xlsx,.xls,.xlsm,.ods,.txt,.md,.csv,.h,.c,.dts,.dtsi,.log,.json" style="display: none;">
         <button id="agentKbBtn" class="pane-btn kb-btn" title="板子筆記和以前的問題紀錄；問新問題時會自動找類似的紀錄給 AI">📚 知識庫 <span id="agentNotesInfo"></span></button>
         <span id="agentDsList" class="mono-note"></span>
       </div>
@@ -1169,8 +1169,8 @@
         <div class="ai-row">
           <b>📚 知識庫</b>
           <button id="kbExport" class="pane-btn" title="板子筆記＋問題紀錄＋datasheet 存成一個檔（.json），可以放到共用資料夾、雲端硬碟，或給同事">💾 匯出（含 datasheet）</button>
-          <button id="kbImport" class="pane-btn" title="讀回匯出的檔（.json）：筆記、紀錄、datasheet 都會跟現在的合併（同名的 datasheet 會換成檔案裡的）；也可以匯入 .md / .txt 當板子筆記">📂 匯入</button>
-          <input type="file" id="kbFile" accept=".json,.md,.txt" style="display: none;">
+          <button id="kbImport" class="pane-btn" title="讀回匯出的檔（.json）：筆記、紀錄、datasheet 都會跟現在的合併（同名的 datasheet 會換成檔案裡的）；也可以匯入 .md / .txt 當板子筆記；Excel / PDF / CSV 會當成 datasheet 加入">📂 匯入</button>
+          <input type="file" id="kbFile" accept=".json,.md,.txt,.xlsx,.xls,.xlsm,.ods,.csv,.pdf" style="display: none;">
           <span class="mono-note">都只存在這個瀏覽器裡；換電腦、換瀏覽器或清除網站資料前先匯出。</span>
           <button id="kbClose" class="pane-btn" style="margin-left: auto;">收起</button>
         </div>
@@ -5761,7 +5761,44 @@ document.addEventListener('DOMContentLoaded', () => {
       pdfjs.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.mjs';
       return pdfjs;
     }
+    let xlsxLib = null;
+    function loadXlsx() {
+      if (xlsxLib) return xlsxLib;
+      return xlsxLib = new Promise((res, rej) => {
+        const sc = document.createElement('script');
+        sc.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+        sc.onload = () => res(window.XLSX);
+        sc.onerror = () => { xlsxLib = null; rej(new Error('fetch xlsx library failed')); };
+        document.head.appendChild(sc);
+      });
+    }
+    const isSheet = name => /\.(xlsx|xls|xlsm|ods)$/i.test(name);
+    // each sheet becomes "pages" of about 3000 characters; every page repeats the sheet name and its header row,
+    // so a search hit on a register row still shows what the columns are
+    async function readSheet(file) {
+      const X = await loadXlsx();
+      const wb = X.read(new Uint8Array(await file.arrayBuffer()), { type: 'array' });
+      const pages = [];
+      for (const name of wb.SheetNames) {
+        const rows = X.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: false, defval: '', blankrows: false })
+          .map(r => r.map(v => String(v).replace(/\s*\n\s*/g, ' ').trim()))
+          .map(r => { while (r.length && !r[r.length - 1]) r.pop(); return r; })
+          .filter(r => r.length);
+        if (!rows.length) continue;
+        const head = rows[0].join('\t');
+        let cur = [], size = 0, from = 1;
+        const flush = to => { if (cur.length) pages.push(`[工作表 ${name}]第 ${from}–${to} 列\n${from > 1 ? head + '\n' : ''}${cur.join('\n')}`); cur = []; size = 0; };
+        rows.forEach((r, i) => {
+          const line = r.join('\t');
+          if (size + line.length > 3000 && cur.length) { flush(i); from = i + 1; }
+          cur.push(line); size += line.length + 1;
+        });
+        flush(rows.length);
+      }
+      return pages;
+    }
     async function readDatasheet(file) {
+      if (isSheet(file.name)) { agStatus(`讀取 ${file.name}…`); return readSheet(file); }
       if (/\.pdf$/i.test(file.name)) {
         const lib = await loadPdfJs();
         const doc = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
@@ -5787,7 +5824,7 @@ document.addEventListener('DOMContentLoaded', () => {
           addDatasheet(f.name, pages);
           agAdd('ag-info', `📄 已加入 ${f.name}（${pages.length} 頁）` + (empty ? '\n⚠️ 讀不到文字，可能是掃描的圖片 PDF，AI 沒辦法查。' : ''));
         } catch (err) {
-          agAdd('ag-err', `📄 ${f.name} 讀取失敗：${err.message}` + (/import|fetch/i.test(err.message) ? '\n（讀 PDF 要從網路載入 pdf.js；不能上網時請先把 PDF 轉成文字檔再加入）' : ''));
+          agAdd('ag-err', `📄 ${f.name} 讀取失敗：${err.message}` + (/import|fetch/i.test(err.message) ? '\n（讀 PDF / Excel 要從網路載入 pdf.js / SheetJS；不能上網時請先轉成文字檔或 CSV 再加入）' : ''));
         }
       }
       renderDsList(); dsStore(); agStatus('');
@@ -5833,8 +5870,11 @@ document.addEventListener('DOMContentLoaded', () => {
       hits.sort((a, b) => b.score - a.score);
       if (!hits.length) return `找不到「${q}」。試試別的寫法（暫存器名稱、位址、章節名稱）。`;
       return hits.slice(0, 4).map(h => {
-        const at = Math.max(0, h.low.indexOf(terms.find(t => h.low.includes(t))) - 400);
-        return `── [${h.di + 1}] ${datasheets[h.di].name} 第 ${h.pi + 1} 頁 ──\n${h.p.slice(at, at + 1500)}`;
+        let at = Math.max(0, h.low.indexOf(terms.find(t => h.low.includes(t))) - 400);
+        // a spreadsheet page: start on a whole row and keep the sheet name + header row in view
+        const sheet = h.p.startsWith('[工作表 ') ? h.p.split('\n').slice(0, 2).join('\n') + '\n' : '';
+        if (sheet && at > 0) at = h.p.lastIndexOf('\n', at) + 1;
+        return `── [${h.di + 1}] ${datasheets[h.di].name} 第 ${h.pi + 1} 頁 ──\n${at > 0 ? sheet : ''}${h.p.slice(at, at + 1500)}`;
       }).join('\n\n') + (hits.length > 4 ? `\n\n（還有 ${hits.length - 4} 頁有提到：${hits.slice(4, 20).map(h => `[${h.di + 1}]p${h.pi + 1}`).join(' ')}）` : '');
     }
     function dsPage(file, page) {
@@ -6112,6 +6152,14 @@ document.addEventListener('DOMContentLoaded', () => {
     $('kbFile').addEventListener('change', async e => {
       const f = e.target.files[0];
       if (!f) return;
+      if (isSheet(f.name) || /\.(pdf|csv)$/i.test(f.name)) {   // reference material, not notes
+        try {
+          const pages = await readDatasheet(f);
+          addDatasheet(f.name, pages); renderDsList(); dsStore();
+          agStatus(`已把 ${f.name} 加成 datasheet（${pages.length} 頁），AI 會用 ds_search 查`, 'ok');
+        } catch (err) { agStatus(`${f.name} 讀取失敗：${err.message}`, 'err'); }
+        return;
+      }
       const text = await f.text();
       let added = 0, updated = 0;
       if (/\.json$/i.test(f.name)) {
