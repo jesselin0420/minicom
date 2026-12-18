@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Serial &amp; ADB Console v1.3.2</title>
+  <title>Serial &amp; ADB Console v1.3.3</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; }
 
@@ -831,7 +831,7 @@
       <div class="panel-head">
         <h2 id="consoleTitle">Console</h2>
         <!-- 版本：每次推新功能或修正就改這裡（也改上面的 <title>），並打同名的 git tag -->
-        <span class="app-ver" title="minicom 版本">v1.3.2</span>
+        <span class="app-ver" title="minicom 版本">v1.3.3</span>
         <button class="view-toggle" data-target="uart" title="Show/hide UART console &amp; script builder">📡 UART</button>
         <button class="view-toggle" data-target="adb" title="Show/hide ADB console &amp; script builder">🤖 ADB</button>
       </div>
@@ -5877,6 +5877,28 @@ document.addEventListener('DOMContentLoaded', () => {
         return `── [${h.di + 1}] ${datasheets[h.di].name} 第 ${h.pi + 1} 頁 ──\n${at > 0 ? sheet : ''}${h.p.slice(at, at + 1500)}`;
       }).join('\n\n') + (hits.length > 4 ? `\n\n（還有 ${hits.length - 4} 頁有提到：${hits.slice(4, 20).map(h => `[${h.di + 1}]p${h.pi + 1}`).join(' ')}）` : '');
     }
+    // search the datasheets with the user's question itself, before the model starts, so it begins from the datasheet and not from memory
+    function dsAuto(q, n = 3) {
+      if (!datasheets.length) return [];
+      const pages = [];
+      datasheets.forEach((d, di) => d.pages.forEach((p, pi) => pages.push({ di, pi, p, low: p.toLowerCase() })));
+      const alnum = t => /[a-z0-9]/.test(t);
+      // only words that pick out a few pages: chip names, register names, addresses… not words on every page
+      const words = [...kbTokens(q)].filter(t => !t.startsWith('#') && (!alnum(t) || t.length >= 3))
+        .filter(t => { let k = 0; for (const x of pages) if (x.low.includes(t) && ++k > Math.max(3, pages.length * 0.3)) return false; return k > 0; });
+      if (!words.length) return [];
+      return pages.map(x => {
+        const hit = words.filter(t => x.low.includes(t));
+        const times = hit.reduce((s, t) => s + Math.min(x.low.split(t).length - 1, 10), 0);   // tie-break: mentioned more often
+        return { ...x, hit, score: hit.reduce((s, t) => s + (alnum(t) ? 2 : 1), 0), times };
+      }).filter(x => x.score >= 2).sort((a, b) => b.score - a.score || b.times - a.times).slice(0, n).map(x => {
+        let at = Math.max(0, x.low.indexOf(x.hit[0]) - 300);
+        const sheet = x.p.startsWith('[工作表 ') ? x.p.split('\n').slice(0, 2).join('\n') + '\n' : '';
+        if (sheet && at > 0) at = x.p.lastIndexOf('\n', at) + 1;
+        return { key: `${x.di}:${x.pi}`, label: `[${x.di + 1}] ${datasheets[x.di].name} 第 ${x.pi + 1} 頁`,
+          text: `── [${x.di + 1}] ${datasheets[x.di].name} 第 ${x.pi + 1} 頁（符合：${x.hit.join(' ')}）──\n${at > 0 ? sheet : ''}${x.p.slice(at, at + 1200)}` };
+      });
+    }
     function dsPage(file, page) {
       const d = datasheets[(+file || 1) - 1];
       if (!d) return `沒有第 ${file} 份 datasheet。`;
@@ -6215,6 +6237,23 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       agentLogEl.appendChild(box); agentLogEl.scrollTop = agentLogEl.scrollHeight;
     }
+    // datasheet passages found for this conversation, and whether the model has looked in the datasheets itself
+    let agDsRefs = [], agDsUsed = false;
+    function showDsMatch(found) {
+      if (!datasheets.length) return;
+      const box = document.createElement('div'); box.className = 'ag-kbm';
+      box.textContent = found.length ? `📄 datasheet 自動找到 ${found.length} 段相關內容，已經給 AI 參考：\n${found.map(r => r.label).join('\n')}`
+        : `📄 datasheet（${datasheets.length} 份）沒有自動找到相關段落；AI 要改暫存器之前，系統會要它先用 ds_search 查。`;
+      agentLogEl.appendChild(box); agentLogEl.scrollTop = agentLogEl.scrollHeight;
+    }
+    // commands that write a register: devmem ADDR W VALUE, i2cset, U-Boot mw / i2c mw, regmap debugfs…
+    function isRegWrite(cmd) {
+      return splitSegments(String(cmd)).some(s => {
+        s = s.replace(/^(sudo|su\s+(-c|0|root)\s*|busybox|toybox)\s+/, '').replace(/^['"]|['"]$/g, '');
+        return /^(\S*\/)?devmem2?\s+\S+\s+\S+\s+\S+/.test(s) || /^(\S*\/)?i2cset\b/.test(s) || /^(\S*\/)?i2ctransfer\b.*\bw\d/.test(s) ||
+          /^(mw|nm|mm)(\.[bwlq])?\s/.test(s) || /^i2c\s+(mw|mm|nm|write)\b/.test(s) || /^memtool\s+mw\b/.test(s) || /^pmic\s+write\b/.test(s);
+      }) || /regmap\/[^\s]*registers/.test(cmd) && /[^2]>/.test(cmd);
+    }
     // step lists in the notes / records (one command per line, in order): a later step needs the earlier ones of the same tool first
     const normCmd = t => String(t).replace(/[`]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
     function kbProcedures() {
@@ -6295,6 +6334,7 @@ ${conn}
 不需要再呼叫工具時，直接寫最後的回答（不要有 <tool>）。
 
 ## 規則
+- 資料來源的優先順序：① 板子筆記 ② 知識庫 ③ datasheet ④ 板子上指令的實際輸出。①～③ 裡有寫的，就照著做、照著用，不要拿你自己的一般經驗取代；④ 用來確認和補充。①～④ 都沒有資料時才靠經驗，而且要明說「這是推測」，先問使用者或先用唯讀指令驗證。
 - 先判斷使用者要處理的是哪個子系統（例如「開聲音」= 音訊輸出：音效卡、mixer、codec、功放，不是 LED），只查跟它有關的東西；探索結果裡無關的介面不要去碰。不確定使用者指的是什麼就先問。
 - 使用者在過程中說的話（工具結果裡用 ★ 標出來的）比你原本的計畫優先：下一則回覆先用一句話回應他，然後照他說的改做法（例如他說「有 .wav」，就先去找 .wav 檔、用它播放）。
 - 動手之前先看知識庫：下面有「知識庫裡已經解決過的類似問題」就直接照當時成功的指令做（先用一兩個唯讀指令確認是同樣的情況），不要從頭摸索；沒有列出來但「知識庫目錄」裡有看起來相關的，先用 kb_search 查出來看。照做失敗了才自己查，並說明跟上次哪裡不一樣。
@@ -6306,7 +6346,9 @@ ${conn}
 - 不要跑不會結束的指令（logcat 要加 -d、top 要加 -n 1、cat /dev/xxx 不要用、ping 加 -c）。輸出太長就用 grep / head / tail。
 - 需要 root 時先看 id；adb 可以試 su -c "…"。
 - datasheet 的內容以 ds_search / ds_page 查到的為準，不要憑記憶編造暫存器位址或位元定義；位址要寫清楚是 physical base + offset。
+- 有 datasheet 的時候，牽涉晶片、暫存器、位址、位元、電壓／電流範圍、時序，一定先用 ds_search 查（datasheet 多半是英文，用晶片型號、暫存器名稱、英文關鍵字查），寫出查到的是哪一份第幾頁；查不到就說查不到，不要自己編。
 - 使用者使用的板子不在你的訓練資料裡的話，就靠指令查，不要猜。
+- 結論和建議裡的每一點，後面標出根據：〔筆記〕〔知識庫〕〔datasheet [1] 第 12 頁〕〔指令輸出〕；沒有根據的標〔推測〕。
 - 最後回答：## 結論（找到什麼）、## 做了哪些改變（沒有就寫沒有；有的話附還原方式）、## 建議（下一步、要改的 code / DTS / 設定）。
 - 如果這次查到了值得記下來的板子事實（例如 codec 型號與 I2C 位址、功放 GPIO、正確的 mixer 設定、哪個指令能出聲），在最後加一段「## 建議加入板子筆記」，每行一條「- ...」，只寫確認過的事實。` +
         ($('agentNotes').value.trim() ? `\n\n## 板子筆記（使用者寫的，最優先參考）\n${$('agentNotes').value.trim().slice(0, 6000)}` : '') +
@@ -6315,7 +6357,8 @@ ${conn}
           .map(c => `- ${c.solved ? '✅' : '❔'} ${c.question.split('\n')[0].slice(0, 80)}`).join('\n') : '') +
         (agTopic.length ? `\n\n## 這個問題相關的排查手冊\n${agTopic.map(p => `### ${p.name}\n${p.text}`).join('\n\n')}` : '') +
         (deviceProfile ? `\n\n## 裝置資訊（探索結果）\n${deviceProfile}` : '') +
-        (datasheets.length ? `\n\n## 使用者給的 datasheet\n${datasheets.map((d, i) => `[${i + 1}] ${d.name}（${d.pages.length} 頁）`).join('\n')}` : '');
+        (datasheets.length ? `\n\n## 使用者給的 datasheet\n${datasheets.map((d, i) => `[${i + 1}] ${d.name}（${d.pages.length} 頁）`).join('\n')}` : '') +
+        (agDsRefs.length ? `\n\n## datasheet 裡跟這個問題有關的段落（自動搜尋；以這些為準，不夠再用 ds_search / ds_page）\n${agDsRefs.map(r => r.text).join('\n\n')}` : '');
     }
 
     // keep the conversation within a size the LAN model can take: shrink the oldest tool results first
@@ -6449,8 +6492,8 @@ ${conn}
           if (!useUart()) return 'UART 不能用。';
           await sendRawData('\x03'); agAdd('ag-info', '📡 送出 Ctrl+C');
           return (await uartRun('', 3, 'idle')).out || '（沒有輸出）';
-        case 'ds_search': { const r = dsSearch(String(t.q || '')); agAddStep('📄 datasheet 搜尋', t.q).done(r); return r; }
-        case 'ds_page': { const r = dsPage(t.file, t.page); agAddStep('📄 datasheet', `[${t.file || 1}] 第 ${t.page} 頁`).done(r); return r; }
+        case 'ds_search': { agDsUsed = true; const r = dsSearch(String(t.q || '')); agAddStep('📄 datasheet 搜尋', t.q).done(r); return r; }
+        case 'ds_page': { agDsUsed = true; const r = dsPage(t.file, t.page); agAddStep('📄 datasheet', `[${t.file || 1}] 第 ${t.page} 頁`).done(r); return r; }
         case 'kb_search': { const r = kbSearch(t.q); agAddStep('📚 知識庫搜尋', t.q || '').done(r); return r; }
         case 'wait': { const s = num(t.seconds, 3, 120); agAdd('ag-info', `⏳ 等 ${s} 秒`); for (let i = 0; i < s * 10 && !agStop; i++) await delay(100); return `等了 ${s} 秒`; }
       }
@@ -6488,12 +6531,18 @@ ${conn}
       for (const c of similarCases(agQuestions.join('\n'))) if (!agRefCases.includes(c)) agRefCases.push(c);
       agRefCases = agRefCases.filter(c => c !== agCase).slice(-3);
       showKbMatch(q);
+      const dsFound = dsAuto(q);
+      for (const r of dsFound) if (!agDsRefs.some(x => x.key === r.key)) agDsRefs.push(r);
+      agDsRefs = agDsRefs.slice(-3);
+      showDsMatch(dsFound);
       agRecent = [];
       try {
         if (!deviceProfile && (useAdb() || useUart())) await probe();
         agHistory.push({ role: 'user', content: q + (agRefCases.length
           ? '\n\n（系統提示：知識庫裡有類似問題的紀錄，在系統訊息「知識庫裡已經解決過的類似問題」，先照那裡成功的做法做。）'
-          : kbCases.length ? '\n\n（系統提示：自動搜尋知識庫沒找到類似的紀錄；開始摸索前，先用 kb_search 換一兩個關鍵字查查看。）' : '') });
+          : kbCases.length ? '\n\n（系統提示：自動搜尋知識庫沒找到類似的紀錄；開始摸索前，先用 kb_search 換一兩個關鍵字查查看。）' : '') +
+          (dsFound.length ? '\n（系統提示：datasheet 裡找到相關段落，在系統訊息「datasheet 裡跟這個問題有關的段落」；晶片、暫存器的資料以它為準。）'
+          : datasheets.length ? `\n（系統提示：有 ${datasheets.length} 份 datasheet；牽涉晶片、暫存器時，先用 ds_search 以英文關鍵字查，不要憑記憶。）` : '') });
         for (let step = 0; step < MAX_STEPS && !agStop; step++) {
           trimHistory();
           const bubble = agAdd('ag-ai', '…');
@@ -6545,6 +6594,13 @@ ${conn}
               continue;
             }
           }
+          // writing a register without having looked in the datasheets: send it back once (a second try goes through)
+          if ((tool.tool === 'adb' || tool.tool === 'uart') && datasheets.length && !agDsUsed && isRegWrite(tool.cmd || '') && !agOrderWarned.has('ds:' + normCmd(tool.cmd))) {
+            agOrderWarned.add('ds:' + normCmd(tool.cmd));
+            agAdd('ag-info', `⛔ AI 要寫暫存器，但這次對話還沒查過 datasheet，先不執行，請它先查：\n${tool.cmd}`);
+            agHistory.push({ role: 'user', content: `[工具結果]\n⛔ 沒有執行。你要寫暫存器（${tool.cmd}），但這次對話還沒用 ds_search / ds_page 查過 datasheet。先查這個暫存器的位址、位元定義和允許的範圍，寫出查到的是哪一份第幾頁，再決定要不要寫、寫什麼值。` + takePending() });
+            continue;
+          }
           // the same call again with nothing changed in between: don't run it, tell the model to move on; the third time, stop
           const key = JSON.stringify([tool.tool, String(tool.cmd ?? tool.q ?? '').trim(), tool.file, tool.page]);
           const times = agRecent.filter(k => k === key).length;
@@ -6586,11 +6642,11 @@ ${conn}
     });
     $('agentResetBtn').addEventListener('click', () => {
       if (agBusy) return;
-      agHistory = []; agTopic = []; agQuestions = []; agCmds = []; agRefCases = []; agRecent = []; agOrderWarned = new Set(); agCase = null; agentLogEl.textContent = ''; agStatus('新對話（裝置資訊和 datasheet 保留）');
+      agHistory = []; agTopic = []; agQuestions = []; agCmds = []; agRefCases = []; agRecent = []; agOrderWarned = new Set(); agDsRefs = []; agDsUsed = false; agCase = null; agentLogEl.textContent = ''; agStatus('新對話（裝置資訊和 datasheet 保留）');
     });
     $('agentForgetBtn').addEventListener('click', () => {
       if (agBusy) return;
-      deviceProfile = ''; datasheets.length = 0; renderDsList(); dsStore(); agStatus('已清除裝置資訊和 datasheet（換板子時用）');
+      deviceProfile = ''; datasheets.length = 0; agDsRefs = []; renderDsList(); dsStore(); agStatus('已清除裝置資訊和 datasheet（換板子時用）');
     });
   })();
 
