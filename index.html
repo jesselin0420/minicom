@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Serial &amp; ADB Console v1.3.0</title>
+  <title>Serial &amp; ADB Console v1.3.1</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; }
 
@@ -831,7 +831,7 @@
       <div class="panel-head">
         <h2 id="consoleTitle">Console</h2>
         <!-- 版本：每次推新功能或修正就改這裡（也改上面的 <title>），並打同名的 git tag -->
-        <span class="app-ver" title="minicom 版本">v1.3.0</span>
+        <span class="app-ver" title="minicom 版本">v1.3.1</span>
         <button class="view-toggle" data-target="uart" title="Show/hide UART console &amp; script builder">📡 UART</button>
         <button class="view-toggle" data-target="adb" title="Show/hide ADB console &amp; script builder">🤖 ADB</button>
       </div>
@@ -6152,7 +6152,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const near = scoreCases(agQuestions.join('\n')).filter(x => !agRefCases.includes(x.c) && x.c !== agCase && x.raw >= 0.05).slice(0, 4);
       box.textContent = (agRefCases.length ? `📚 知識庫找到 ${agRefCases.length} 筆類似的紀錄，已經給 AI 參考：\n${agRefCases.map(title).join('\n')}`
         : `📚 知識庫（${kbCases.length} 筆）沒有自動找到類似的紀錄。`) +
-        (near.length ? `\n${agRefCases.length ? '其他' : ''}比較接近、但沒選上的：點一下就交給 AI，並把這次的說法記成那筆的關鍵字，下次就找得到` : '\n要讓它找得到：在 📚 知識庫把這次的說法加進那筆的「關鍵字」，或加一組「同義詞」');
+        (near.length ? `\n${agRefCases.length ? '其他' : ''}比較接近、但沒選上的：點一下就交給 AI，並把這次的說法記成那筆的關鍵字，下次就找得到` : agRefCases.length ? '' : '\n要讓它找得到：在 📚 知識庫把這次的說法加進那筆的「關鍵字」，或加一組「同義詞」');
       for (const { c } of near) {
         const b = document.createElement('button'); b.className = 'pane-btn'; b.textContent = '📎 ' + title(c);
         b.onclick = () => {
@@ -6166,6 +6166,35 @@ document.addEventListener('DOMContentLoaded', () => {
         box.appendChild(document.createElement('br')); box.appendChild(b);
       }
       agentLogEl.appendChild(box); agentLogEl.scrollTop = agentLogEl.scrollHeight;
+    }
+    // step lists in the notes / records (one command per line, in order): a later step needs the earlier ones of the same tool first
+    const normCmd = t => String(t).replace(/[`]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+    function kbProcedures() {
+      const texts = [$('agentNotes').value, ...kbCases.map(c => c.answer || '')];
+      const out = [];
+      for (const t of texts) for (const block of String(t).split(/\n\s*\n|\n(?=#)/)) {
+        const steps = [];
+        for (let l of block.split('\n')) {
+          l = l.replace(/^\s*(?:[-*•]|\d+[.)、]|\$|#)?\s*/, '').split(/\s*(?:->|→|=>)\s*/)[0].replace(/[`]/g, '').trim();
+          if (/^[a-z0-9_./-]+(\s|$)/i.test(l) && !/[\u4e00-\u9fff]/.test(l.split(' ')[0]) && l.length < 200) steps.push(normCmd(l));
+        }
+        if (steps.length > 1) out.push(steps);
+      }
+      return out;
+    }
+    let agOrderWarned = new Set();
+    function missingSteps(cmd) {
+      const done = agCmds.map(normCmd).join('\n');
+      for (const seg of splitSegments(cmd).map(normCmd)) {
+        for (const steps of kbProcedures()) {
+          const k = steps.findIndex(st => seg === st || seg.startsWith(st + ' '));
+          if (k <= 0) continue;
+          const tool = steps[k].split(' ').slice(0, 2).join(' ');   // e.g. "fct-cmd bt"
+          const earlier = steps.slice(0, k).filter(st => st.startsWith(tool.split(' ')[0]) && !done.includes(st) && !normCmd(cmd).includes(st));
+          if (earlier.length) return { step: steps[k], earlier };
+        }
+      }
+      return null;
     }
     function offerSave(answer) {
       const box = document.createElement('div'); box.className = 'ag-save';
@@ -6223,6 +6252,7 @@ ${conn}
 - 動手之前先看知識庫：下面有「知識庫裡已經解決過的類似問題」就直接照當時成功的指令做（先用一兩個唯讀指令確認是同樣的情況），不要從頭摸索；沒有列出來但「知識庫目錄」裡有看起來相關的，先用 kb_search 查出來看。照做失敗了才自己查，並說明跟上次哪裡不一樣。
 - 工具的 JSON 要正確：字串裡的 " 要寫成 \\"，不要寫 \\| \\$ 這種跳脫。
 - 有「板子筆記」的話，裡面寫的是使用者確認過的事實，優先照著做，不要再去猜。
+- 筆記或知識庫裡寫成一行一行的指令是「照順序的步驟」：從第一行開始做（例如先 init 再 scan），不要跳步；箭頭（->）後面是預期結果，拿來比對輸出。
 - 先查清楚再動手：先用唯讀指令了解狀況（uname、/proc、/sys、dmesg、getprop、dumpsys、logcat -d、i2cdetect -y、devmem 讀、debugfs 的 clk_summary / gpio / pinctrl / regmap 等）。
 - 會改變板子的指令（寫暫存器 devmem ADDR W VALUE、i2cset、echo > /sys、rm、dd、mount、setprop、reboot、燒錄、U-Boot 的 mw / setenv / saveenv…）會先讓使用者確認；一次只做一個改變，說明目的，做完要讀回來驗證。改暫存器前先讀出原值並記下來，方便還原。
 - 不要跑不會結束的指令（logcat 要加 -d、top 要加 -n 1、cat /dev/xxx 不要用、ping 加 -c）。輸出太長就用 grep / head / tail。
@@ -6457,6 +6487,16 @@ ${conn}
             agAdd('ag-err', '⚠️ AI 送的工具格式壞了，請它重送：\n' + tool.bad.slice(0, 300));
             agHistory.push({ role: 'user', content: '[工具結果]\n<tool> 裡面不是正確的 JSON，請重新送一次，格式例如 <tool>{"tool":"adb","cmd":"ls /sys/class/net"}</tool>。' + takePending() }); continue;
           }
+          // the knowledge base says to do earlier steps first (e.g. init before scan); a second try goes through (the user may have done them by hand)
+          if ((tool.tool === 'adb' || tool.tool === 'uart') && tool.cmd && !agOrderWarned.has(normCmd(tool.cmd))) {
+            const miss = missingSteps(String(tool.cmd));
+            if (miss) {
+              agOrderWarned.add(normCmd(tool.cmd));
+              agAdd('ag-info', `⛔ 知識庫的步驟要先做：\n${miss.earlier.join('\n')}\n才能做「${miss.step}」，先不執行，請 AI 照順序來`);
+              agHistory.push({ role: 'user', content: `[工具結果]\n⛔ 沒有執行。知識庫／板子筆記裡的步驟是照順序的，在「${miss.step}」之前要先做：\n${miss.earlier.join('\n')}\n這次對話還沒做過，請從第一步開始照順序執行（一次一個指令，看結果再做下一步）。` + takePending() });
+              continue;
+            }
+          }
           // the same call again with nothing changed in between: don't run it, tell the model to move on; the third time, stop
           const key = JSON.stringify([tool.tool, String(tool.cmd ?? tool.q ?? '').trim(), tool.file, tool.page]);
           const times = agRecent.filter(k => k === key).length;
@@ -6498,7 +6538,7 @@ ${conn}
     });
     $('agentResetBtn').addEventListener('click', () => {
       if (agBusy) return;
-      agHistory = []; agTopic = []; agQuestions = []; agCmds = []; agRefCases = []; agRecent = []; agCase = null; agentLogEl.textContent = ''; agStatus('新對話（裝置資訊和 datasheet 保留）');
+      agHistory = []; agTopic = []; agQuestions = []; agCmds = []; agRefCases = []; agRecent = []; agOrderWarned = new Set(); agCase = null; agentLogEl.textContent = ''; agStatus('新對話（裝置資訊和 datasheet 保留）');
     });
     $('agentForgetBtn').addEventListener('click', () => {
       if (agBusy) return;
