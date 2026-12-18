@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Serial &amp; ADB Console</title>
+  <title>Serial &amp; ADB Console v1.0.0</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; }
 
@@ -774,6 +774,7 @@
       max-height: 60vh; overflow: auto; background: #070d18; border: 1px solid #1a2a4a; border-radius: 6px;
       color: #d8e4f0; font-family: Consolas, "Courier New", "Microsoft JhengHei", monospace; font-size: 13px; line-height: 1.55; }
     #aiOutput:empty::before { content: "分析結果會顯示在這裡。"; color: #4a6a8a; }
+    .app-ver { font-size: 11px; color: #6a8aaa; border: 1px solid #2a3a5a; border-radius: 999px; padding: 1px 8px; margin-left: 4px; font-family: monospace; }
     #agentLog { margin: 10px 0; padding: 10px; min-height: 120px; max-height: 65vh; overflow: auto; background: #070d18;
       border: 1px solid #1a2a4a; border-radius: 6px; font-size: 13px; line-height: 1.55; }
     #agentLog:empty::before { content: "先連接 ADB 或 UART，再輸入問題。第一次會先「探索裝置」（看有哪些介面和工具），指令都會顯示在 console。"; color: #4a6a8a; }
@@ -814,6 +815,8 @@
     <div class="panel">
       <div class="panel-head">
         <h2 id="consoleTitle">Console</h2>
+        <!-- 版本：每次推新功能或修正就改這裡（也改上面的 <title>），並打同名的 git tag -->
+        <span class="app-ver" title="minicom 版本">v1.0.0</span>
         <button class="view-toggle" data-target="uart" title="Show/hide UART console &amp; script builder">📡 UART</button>
         <button class="view-toggle" data-target="adb" title="Show/hide ADB console &amp; script builder">🤖 ADB</button>
       </div>
