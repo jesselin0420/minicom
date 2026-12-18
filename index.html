@@ -774,6 +774,27 @@
       max-height: 60vh; overflow: auto; background: #070d18; border: 1px solid #1a2a4a; border-radius: 6px;
       color: #d8e4f0; font-family: Consolas, "Courier New", "Microsoft JhengHei", monospace; font-size: 13px; line-height: 1.55; }
     #aiOutput:empty::before { content: "分析結果會顯示在這裡。"; color: #4a6a8a; }
+    #agentLog { margin: 10px 0; padding: 10px; min-height: 120px; max-height: 65vh; overflow: auto; background: #070d18;
+      border: 1px solid #1a2a4a; border-radius: 6px; font-size: 13px; line-height: 1.55; }
+    #agentLog:empty::before { content: "先連接 ADB 或 UART，再輸入問題。第一次會先「探索裝置」（看有哪些介面和工具），指令都會顯示在 console。"; color: #4a6a8a; }
+    .ag-msg { white-space: pre-wrap; word-break: break-word; margin: 6px 0; padding: 6px 10px; border-radius: 6px; }
+    .ag-user { background: #12305a; color: #e0f0ff; margin-left: 15%; }
+    .ag-ai { background: #0f1f2e; color: #d8e4f0; font-family: Consolas, "Courier New", "Microsoft JhengHei", monospace; }
+    .ag-info { color: #8ab0d0; font-size: 12px; padding: 2px 10px; }
+    .ag-err { color: #ff9090; font-size: 12px; padding: 2px 10px; }
+    .ag-step { margin: 4px 0 4px 10px; font-size: 12px; color: #9fd0a0; }
+    .ag-step summary { cursor: pointer; font-family: monospace; white-space: pre-wrap; word-break: break-all; }
+    .ag-step pre { margin: 4px 0; padding: 6px 8px; max-height: 300px; overflow: auto; background: #050a12; color: #b8c8d8;
+      border: 1px solid #1a2a3a; border-radius: 4px; white-space: pre-wrap; word-break: break-all; }
+    .ag-confirm { margin: 8px 0; padding: 8px 10px; background: #3a2a10; border: 1px solid #8a6a20; border-radius: 6px; color: #ffe0a0; }
+    .ag-confirm .ag-cmd { width: 100%; margin: 6px 0; font-family: monospace; }
+    .ag-confirm .ag-why { color: #d0c0a0; font-size: 12px; margin-top: 4px; white-space: pre-wrap; }
+    .ag-confirm .ai-row { margin-bottom: 0; }
+    .ag-confirm .ag-ok { background: #5a3a10; border-color: #aa7a2a; color: #ffd080; }
+    .ag-confirm.ag-done { opacity: .55; }
+    #agentInput { width: 100%; min-height: 54px; resize: vertical; font-family: inherit; }
+    #agentStatus { font-size: 12px; color: #7a9ab0; }
+    #agentStatus.err { color: #ff8080; } #agentStatus.ok { color: #80ffb0; }
   </style>
   <!-- Chart.js (Supports local offline chart.min.js / chart.js with CDN fallback) -->
   <script src="chart.min.js"></script>
@@ -806,6 +827,7 @@
               <span class="status-pill"><span class="adb-status-dot" id="serialStatusDot"></span><span id="serialStatusText">Disconnected</span></span>
               <span class="bar-spacer"></span>
               <button class="ghost-btn ai-open-btn" data-src="uart" title="AI 分析 UART log（需連公司內網）。先在 console 選取一段文字，就只分析選取的部分。">🧠</button>
+              <button class="ghost-btn agent-open-btn" title="AI 助手：用 ADB / UART 直接在板子上查問題、操作暫存器（需連公司內網）">🛠</button>
               <button id="saveButton" class="ghost-btn" title="Save UART output">💾</button>
               <button id="clearButton" class="ghost-btn" title="Clear UART output">🗑</button>
               <button id="connectButton">⚡ Connect</button>
@@ -907,6 +929,7 @@
               <span id="adbDeviceInfo"></span>
               <span class="bar-spacer"></span>
               <button class="ghost-btn ai-open-btn" data-src="adb" title="AI 分析 ADB log（需連公司內網）。先在 console 選取一段文字，就只分析選取的部分。">🧠</button>
+              <button class="ghost-btn agent-open-btn" title="AI 助手：用 ADB / UART 直接在板子上查問題、操作暫存器（需連公司內網）">🛠</button>
               <button id="adbSaveButton" class="ghost-btn" title="Save ADB output">💾</button>
               <button id="adbClearButton" class="ghost-btn" title="Clear ADB output">🗑</button>
               <button id="adbConnectButton">🤖 Connect</button>
@@ -1094,6 +1117,43 @@
         <span id="aiStatus"></span>
       </div>
       <pre id="aiOutput"></pre>
+    </div>
+
+    <!-- AI Agent: operates the board through ADB / UART -->
+    <div class="panel" id="agentPanel" style="display: none;">
+      <div class="panel-head">
+        <h2>🛠 AI 助手（直接在板子上查）</h2>
+        <button id="agentCloseBtn" class="pane-btn" title="Close">✕</button>
+      </div>
+      <div class="ai-notice">⚠️ <span><b>必須連接公司內網</b>（跟 🧠 AI Log 分析用同一個伺服器設定）。AI 會用 ADB / UART 在板子上下指令，<b>每個指令都會顯示在 console</b>。唯讀的指令自動執行；會改變板子的指令（寫暫存器、改 /sys、刪檔、reboot、燒錄…）會先停下來問你。</span></div>
+      <div class="ai-row">
+        <label>使用
+          <select id="agentTarget">
+            <option value="auto">ADB 和 UART（有連的都用）</option>
+            <option value="adb">只用 ADB</option>
+            <option value="uart">只用 UART</option>
+          </select>
+        </label>
+        <label>UART 另一端
+          <select id="agentUartWait">
+            <option value="marker">Linux shell（自動偵測指令結束）</option>
+            <option value="idle">U-Boot / RTOS / 其他（一段時間沒輸出就算結束）</option>
+          </select>
+        </label>
+        <button id="agentProbeBtn" class="pane-btn" title="重新收集這台的資訊：系統、介面（i2c / spi / gpio…）、有哪些工具">🔍 探索裝置</button>
+        <button id="agentDsBtn" class="pane-btn" title="加入 datasheet / 手冊（PDF、txt、.h、dts…），AI 會自己搜尋需要的暫存器說明">📄 加入 datasheet</button>
+        <input type="file" id="agentDsInput" multiple accept=".pdf,.txt,.md,.csv,.h,.c,.dts,.dtsi,.log,.json" style="display: none;">
+        <span id="agentDsList" class="mono-note"></span>
+      </div>
+      <div id="agentLog"></div>
+      <textarea id="agentInput" class="ai-input" placeholder="問題或要它做的事（Ctrl+Enter 送出），例：I2C-2 上的 0x1a codec 沒有聲音，幫我查；照 datasheet 把 PMIC 的 BUCK2 調到 0.9V；為什麼 wlan0 起不來"></textarea>
+      <div class="ai-row" style="margin-top: 10px; margin-bottom: 0;">
+        <button id="agentSendBtn" class="pane-btn" style="background: #1a5a3a; border-color: #2a8a5a; color: #80ffb0;">▶ 送出</button>
+        <button id="agentStopBtn" class="pane-btn" style="display: none;">■ 停止</button>
+        <button id="agentResetBtn" class="pane-btn" title="清掉對話，保留裝置資訊和 datasheet">🧹 新對話</button>
+        <button id="agentForgetBtn" class="pane-btn" title="換板子時用：清掉裝置資訊和 datasheet">♻️ 換板子</button>
+        <span id="agentStatus"></span>
+      </div>
     </div>
 
     <div class="panel">
@@ -1699,6 +1759,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function displayUartOutput(data) {
     appendOutput(data);
+    if (window.__uartTaps) for (const f of window.__uartTaps) { try { f(data); } catch {} }   // AI agent waits for command output
   }
 
   // Enter key / script line ending for UART
@@ -5459,6 +5520,468 @@ document.addEventListener('DOMContentLoaded', () => {
     $('aiCopyBtn').addEventListener('click', async () => {
       try { await navigator.clipboard.writeText(aiOut.textContent); setStatus('已複製', 'ok'); }
       catch { setStatus('複製失敗，請手動選取', 'err'); }
+    });
+
+    // ══════════════════════════════════════════════════════════════
+    // AI AGENT — the LLM runs commands on the board through ADB / UART.
+    // Every command shows up in the UART / ADB console. Read-only commands run
+    // by themselves; anything that may change the board waits for the user.
+    // Text protocol (works with any chat model): one <tool>{json}</tool> per reply.
+    // ══════════════════════════════════════════════════════════════
+    const agentPanel = $('agentPanel'), agentLogEl = $('agentLog'), agentStatusEl = $('agentStatus');
+    const AG_KEY = 'ai_agent_settings';
+    const ag = { target: 'auto', uartWait: 'marker' };
+    try { Object.assign(ag, JSON.parse(localStorage.getItem(AG_KEY)) || {}); } catch {}
+    const agSave = () => { try { localStorage.setItem(AG_KEY, JSON.stringify(ag)); } catch {} };
+    $('agentTarget').value = ag.target; $('agentUartWait').value = ag.uartWait;
+    $('agentTarget').addEventListener('change', () => { ag.target = $('agentTarget').value; agSave(); });
+    $('agentUartWait').addEventListener('change', () => { ag.uartWait = $('agentUartWait').value; agSave(); });
+    const agStatus = (msg, cls = '') => { agentStatusEl.textContent = msg; agentStatusEl.className = cls; };
+
+    let agHistory = [];          // chat messages after the system prompt
+    let deviceProfile = '';      // output of 🔍 探索裝置
+    const datasheets = [];       // { name, pages: [text] }
+    let agBusy = false, agStop = false, agAbort = null, agStream = null, agSeq = 0;
+    const MAX_STEPS = 30, OUT_CAP = 6000;
+
+    document.querySelectorAll('.agent-open-btn').forEach(btn => btn.addEventListener('click', () => {
+      agentPanel.style.display = 'block';
+      checkMixed();
+      agentPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      $('agentInput').focus();
+    }));
+    $('agentCloseBtn').addEventListener('click', () => { agentPanel.style.display = 'none'; });
+
+    // ── log view ──
+    function agAdd(cls, text) {
+      const d = document.createElement('div');
+      d.className = 'ag-msg ' + cls;
+      d.textContent = text;
+      agentLogEl.appendChild(d);
+      agentLogEl.scrollTop = agentLogEl.scrollHeight;
+      return d;
+    }
+    function agAddStep(via, cmd) {
+      const d = document.createElement('details');
+      d.className = 'ag-step';
+      const s = document.createElement('summary');
+      s.textContent = `${via === 'adb' ? '🤖 ADB' : via === 'uart' ? '📡 UART' : via} ▸ ${cmd}`;
+      const pre = document.createElement('pre');
+      pre.textContent = '（執行中…）';
+      d.append(s, pre);
+      agentLogEl.appendChild(d);
+      agentLogEl.scrollTop = agentLogEl.scrollHeight;
+      return { done: (text, note) => { pre.textContent = text || '（沒有輸出）'; if (note) s.textContent += `  [${note}]`; } };
+    }
+
+    // ── which commands may change the board ──
+    const RO_CMDS = new Set(('ls cat head tail grep egrep fgrep find stat file wc sort uniq cut tr awk echo printf dmesg getprop uname id ' +
+      'whoami ps free df du lsmod lsof netstat ss which command type hexdump xxd od strings md5sum sha1sum sha256sum date uptime env ' +
+      'printenv dumpsys getenforce i2cdetect i2cget i2cdump gpioget gpiodetect gpioinfo lsusb lspci readlink realpath basename dirname ' +
+      'true test [ sleep busybox toybox nproc getconf vmstat iostat pidof pgrep cmp diff ethtool iw iwconfig wpa_cli hciconfig ' +
+      'version bdinfo md help coninfo clocks dm base crc32 cmp ver').split(' '));
+    function splitSegments(cmd) {
+      // split on ; && || | and newlines (outside quotes is good enough for this check)
+      return cmd.split(/\|\||&&|[;|\n]/).map(s => s.trim()).filter(Boolean);
+    }
+    function segmentIsReadOnly(seg) {
+      seg = seg.replace(/^(sudo|su\s+(-c|0|root)\s*|busybox|toybox|timeout\s+\S+|nice|env)\s+/, '').replace(/^['"]|['"]$/g, '');
+      const w = seg.match(/(?:"[^"]*"|'[^']*'|\S)+/g) || [];
+      const c = (w[0] || '').replace(/^.*\//, '');
+      const args = w.slice(1).filter(a => !/^\d?>&\d$|^2>\/dev\/null$|^>\/dev\/null$/.test(a));
+      const has = re => args.some(a => re.test(a));
+      switch (c) {
+        case 'sed': return !has(/^-i/);
+        case 'top': return has(/^-n/) || has(/^-b/);
+        case 'logcat': return has(/^-d$/) || has(/^-g$/) || has(/^-t/);
+        case 'mount': return args.length === 0;
+        case 'ip': return !has(/^(add|del|delete|set|flush|change|replace|up|down)$/);
+        case 'ifconfig': return args.length <= 1 || (args.length === 1 && args[0] === '-a');
+        case 'devmem': case 'devmem2': return args.length <= 2;         // devmem ADDR [WIDTH]  (3rd = value → write)
+        case 'pm': return /^(list|path|dump)$/.test(args[0] || '');
+        case 'settings': return /^(get|list)$/.test(args[0] || '');
+        case 'cmd': return false;
+        case 'tinymix': return args.length <= 1 || /^(contents|controls)$/.test(args[0]);
+        case 'v4l2-ctl': return !has(/^--set|^-c$|^--stream/);
+        case 'media-ctl': return has(/^-p$|^--print/);
+        case 'fw_printenv': return true;
+        case 'i2c': return /^(probe|md|dev|bus|speed)$/.test(args[0] || '') && !(args[0] === 'speed' && args[1]);   // U-Boot
+        case 'mmc': case 'sf': case 'nand': return /^(info|list|part|probe|dev)$/.test(args[0] || '');
+        case 'fdt': return /^(print|list|header)$/.test(args[0] || '');
+        case 'gpio': return /^(status|input)$/.test(args[0] || '');
+        case 'getevent': return has(/^-p/) || has(/^-c/);
+        case 'regulator': case 'clk': return /^(info|status|dump|list)$/.test(args[0] || '');
+      }
+      return RO_CMDS.has(c);
+    }
+    function needsConfirm(cmd) {
+      if (!cmd.trim()) return false;
+      if (/`|\$\(/.test(cmd)) return true;                                     // command substitution may hide anything
+      const noNull = cmd.replace(/\d?>\s*\/dev\/null|\d>&\d/g, '');
+      if (/>/.test(noNull.replace(/"[^"]*"|'[^']*'/g, ''))) return true;      // redirect into a file / sysfs
+      if (/\btee\b/.test(cmd)) return true;
+      return !splitSegments(cmd).every(segmentIsReadOnly);
+    }
+
+    // ── confirm card ──
+    function agConfirm(via, cmd, why) {
+      return new Promise(resolve => {
+        const box = document.createElement('div');
+        box.className = 'ag-confirm';
+        const t = document.createElement('div');
+        t.innerHTML = `⚠️ <b>這個指令可能會改變板子的狀態</b>，要執行嗎？（${via === 'adb' ? 'ADB' : 'UART'}）` +
+          (why ? `<div class="ag-why">AI 的說明：${escapeHtml(why)}</div>` : '');
+        const inp = document.createElement('textarea');
+        inp.className = 'ai-input ag-cmd'; inp.value = cmd; inp.rows = Math.min(6, cmd.split('\n').length + 1);
+        const row = document.createElement('div'); row.className = 'ai-row';
+        const ok = document.createElement('button'); ok.className = 'pane-btn ag-ok'; ok.textContent = '▶ 執行';
+        const no = document.createElement('button'); no.className = 'pane-btn'; no.textContent = '✕ 不要執行';
+        const note = document.createElement('input'); note.className = 'ai-input'; note.placeholder = '（選填）告訴 AI 為什麼不要，或要它改做什麼';
+        note.style.flex = '1';
+        row.append(ok, no, note);
+        box.append(t, inp, row);
+        agentLogEl.appendChild(box);
+        agentLogEl.scrollTop = agentLogEl.scrollHeight;
+        agStatus('等你確認…');
+        const finish = r => { box.classList.add('ag-done'); ok.disabled = no.disabled = inp.disabled = note.disabled = true; resolve(r); };
+        ok.onclick = () => finish({ run: true, cmd: inp.value.trim(), edited: inp.value.trim() !== cmd });
+        no.onclick = () => finish({ run: false, note: note.value.trim() });
+        agConfirm.cancel = () => finish({ run: false, note: '使用者按了停止' });
+      });
+    }
+
+    // ── running commands ──
+    const clip = t => t.length <= OUT_CAP ? t : t.slice(0, OUT_CAP / 2) + `\n…（中間省略 ${t.length - OUT_CAP} 字）…\n` + t.slice(-OUT_CAP / 2);
+    function adbRun(cmd, timeoutS) {
+      return new Promise(resolve => {
+        if (!isAdbConnected || !adbClient) { resolve({ out: '', note: 'ADB 沒有連線' }); return; }
+        let out = '', done = false;
+        addToHistory(cmd);
+        appendAdbOutput(`\n$ ${cmd}\n`);
+        const finish = note => { if (done) return; done = true; clearTimeout(tm); agStream = null; resolve({ out, note }); };
+        const tm = setTimeout(() => { agStream?.close?.().catch(() => {}); finish(`逾時 ${timeoutS} 秒，已中斷`); }, timeoutS * 1000);
+        adbClient.openStream(`shell:${cmd}\necho "[exit $?]"\0`, d => { out += d; appendAdbOutput(d); }, () => finish())
+          .then(s => { agStream = { close: () => { finish('已停止'); return s.close(); } }; if (done) s.close().catch(() => {}); })
+          .catch(e => { out += `[Error: ${e.message}]`; finish('錯誤'); });
+      });
+    }
+    const uartTaps = window.__uartTaps || (window.__uartTaps = new Set());
+    async function uartRun(cmd, timeoutS, wait) {
+      if (!isConnected || !writer) return { out: '', note: 'UART 沒有連線' };
+      const id = ++agSeq;
+      let buf = '';
+      const tap = t => { buf += t; };
+      uartTaps.add(tap);
+      let out = '', note = '';
+      try {
+        if (cmd) {
+          addToHistory(cmd);
+          await sendRawData((wait === 'marker' ? `${cmd}; echo "[ai#${id} exit $?]"` : cmd) + uartEol());
+        }
+        const re = new RegExp(`\\[ai#${id} exit (\\d+)\\]`);
+        const t0 = Date.now(); let lastLen = 0, lastChange = Date.now();
+        const idleMs = 1200;
+        while (true) {
+          await delay(100);
+          if (agStop) { note = '已停止'; if (wait === 'marker') await sendRawData('\x03'); break; }
+          const clean = stripAnsi(buf);
+          if (wait === 'marker') {
+            const m = clean.match(re);
+            if (m) { out = clean.slice(0, m.index) + `[exit ${m[1]}]`; break; }
+          } else {
+            if (buf.length !== lastLen) { lastLen = buf.length; lastChange = Date.now(); }
+            else if (Date.now() - lastChange > idleMs && (buf.length || Date.now() - t0 > idleMs * 3)) break;
+          }
+          if (Date.now() - t0 > timeoutS * 1000) {
+            note = `逾時 ${timeoutS} 秒`;
+            if (wait === 'marker') { await sendRawData('\x03'); note += '，已送 Ctrl+C（如果不是 Linux shell，請改用 wait:"idle"）'; }
+            break;
+          }
+        }
+        if (!out) out = stripAnsi(buf);
+        // drop the echoed command line (it contains the marker text with $?)
+        out = out.split('\n').filter(l => !l.includes(`[ai#${id} exit $?]`)).join('\n');
+      } finally { uartTaps.delete(tap); }
+      return { out: out.replace(/^\s*\n/, ''), note };
+    }
+
+    // ── datasheets ──
+    let pdfjs = null;
+    async function loadPdfJs() {
+      if (pdfjs) return pdfjs;
+      const base = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+      pdfjs = await import(base + 'pdf.min.mjs');
+      pdfjs.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.mjs';
+      return pdfjs;
+    }
+    async function readDatasheet(file) {
+      if (/\.pdf$/i.test(file.name)) {
+        const lib = await loadPdfJs();
+        const doc = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
+        const pages = [];
+        for (let i = 1; i <= doc.numPages; i++) {
+          agStatus(`讀取 ${file.name}：第 ${i} / ${doc.numPages} 頁`);
+          const tc = await (await doc.getPage(i)).getTextContent();
+          pages.push(tc.items.map(it => it.str + (it.hasEOL ? '\n' : ' ')).join('').replace(/[ \t]+\n/g, '\n'));
+        }
+        return pages;
+      }
+      const text = await file.text();
+      const pages = [];
+      for (let i = 0; i < text.length; i += 3000) pages.push(text.slice(i, i + 3000));
+      return pages;
+    }
+    $('agentDsBtn').addEventListener('click', () => { $('agentDsInput').value = ''; $('agentDsInput').click(); });
+    $('agentDsInput').addEventListener('change', async e => {
+      for (const f of e.target.files) {
+        try {
+          const pages = await readDatasheet(f);
+          const empty = pages.every(p => !p.trim());
+          datasheets.push({ name: f.name, pages });
+          agAdd('ag-info', `📄 已加入 ${f.name}（${pages.length} 頁）` + (empty ? '\n⚠️ 讀不到文字，可能是掃描的圖片 PDF，AI 沒辦法查。' : ''));
+        } catch (err) {
+          agAdd('ag-err', `📄 ${f.name} 讀取失敗：${err.message}` + (/import|fetch/i.test(err.message) ? '\n（讀 PDF 要從網路載入 pdf.js；不能上網時請先把 PDF 轉成文字檔再加入）' : ''));
+        }
+      }
+      renderDsList(); agStatus('');
+    });
+    function renderDsList() {
+      $('agentDsList').textContent = datasheets.length ? datasheets.map((d, i) => `[${i + 1}] ${d.name}`).join('  ') : '';
+    }
+    function dsSearch(q) {
+      if (!datasheets.length) return '還沒有加入任何 datasheet。';
+      const terms = q.toLowerCase().split(/[\s,]+/).filter(t => t.length > 1);
+      if (!terms.length) return '請給搜尋關鍵字。';
+      const hits = [];
+      datasheets.forEach((d, di) => d.pages.forEach((p, pi) => {
+        const low = p.toLowerCase();
+        let score = 0;
+        for (const t of terms) { let i = -1, n = 0; while ((i = low.indexOf(t, i + 1)) !== -1 && n < 50) n++; score += n ? 10 + n : 0; }
+        if (low.includes(q.toLowerCase())) score += 50;
+        if (score) hits.push({ di, pi, score, low, p });
+      }));
+      hits.sort((a, b) => b.score - a.score);
+      if (!hits.length) return `找不到「${q}」。試試別的寫法（暫存器名稱、位址、章節名稱）。`;
+      return hits.slice(0, 4).map(h => {
+        const at = Math.max(0, h.low.indexOf(terms.find(t => h.low.includes(t))) - 400);
+        return `── [${h.di + 1}] ${datasheets[h.di].name} 第 ${h.pi + 1} 頁 ──\n${h.p.slice(at, at + 1500)}`;
+      }).join('\n\n') + (hits.length > 4 ? `\n\n（還有 ${hits.length - 4} 頁有提到：${hits.slice(4, 20).map(h => `[${h.di + 1}]p${h.pi + 1}`).join(' ')}）` : '');
+    }
+    function dsPage(file, page) {
+      const d = datasheets[(+file || 1) - 1];
+      if (!d) return `沒有第 ${file} 份 datasheet。`;
+      const p = d.pages[(+page || 1) - 1];
+      return p === undefined ? `${d.name} 沒有第 ${page} 頁（共 ${d.pages.length} 頁）。` : `── [${file}] ${d.name} 第 ${page} 頁 ──\n${p.slice(0, 8000)}`;
+    }
+
+    // ── device survey ──
+    const PROBE_SHELL = [
+      'uname -a; cat /proc/device-tree/model 2>/dev/null; echo; cat /proc/device-tree/compatible 2>/dev/null | tr "\\0" " "; echo; id',
+      'getprop ro.product.model 2>/dev/null; getprop ro.hardware 2>/dev/null; getprop ro.build.fingerprint 2>/dev/null; cat /proc/cmdline',
+      'grep -E "model name|Hardware|CPU part|Processor" /proc/cpuinfo | sort -u | head; nproc 2>/dev/null; free 2>/dev/null | head -3',
+      'echo "/dev:"; ls /dev | tr "\\n" " "; echo; echo "/sys/class:"; ls /sys/class | tr "\\n" " "; echo',
+      'echo "i2c:"; ls /sys/bus/i2c/devices 2>/dev/null | tr "\\n" " "; echo; echo "spi:"; ls /sys/bus/spi/devices 2>/dev/null | tr "\\n" " "; echo; echo "debugfs:"; ls /sys/kernel/debug 2>/dev/null | tr "\\n" " "; echo',
+      'for t in busybox toybox devmem devmem2 i2cdetect i2cget i2cset i2cdump i2ctransfer spidev_test gpioget gpioset gpiodetect gpioinfo memtool io tinymix tinyplay tinycap evtest getevent dumpsys logcat ethtool iw wpa_cli hciconfig btmgmt v4l2-ctl media-ctl modetest fw_printenv flash_erase nandwrite mtdinfo strace gdbserver perf; do command -v $t >/dev/null 2>&1 && printf "%s " $t; done; echo',
+      'lsmod 2>/dev/null | head -40; df -h 2>/dev/null | head -12'
+    ];
+    const PROBE_UBOOT = ['version', 'bdinfo', 'help'];
+    function useAdb() { return ag.target !== 'uart' && isAdbConnected; }
+    function useUart() { return ag.target !== 'adb' && isConnected; }
+    async function probe() {
+      const via = useAdb() ? 'adb' : useUart() ? 'uart' : null;
+      if (!via) { agAdd('ag-err', '沒有連線：請先在上面連接 ADB 或 UART。'); return false; }
+      agAdd('ag-info', `🔍 探索裝置（${via === 'adb' ? 'ADB' : 'UART'}）…指令都會顯示在 console`);
+      const cmds = via === 'uart' && ag.uartWait === 'idle' ? PROBE_UBOOT : PROBE_SHELL;
+      let text = '';
+      for (const c of cmds) {
+        if (agStop) break;
+        const step = agAddStep(via, c);
+        const r = via === 'adb' ? await adbRun(c, 20) : await uartRun(c, 15, ag.uartWait);
+        step.done(clip(r.out), r.note);
+        text += `$ ${c}\n${r.out.slice(0, 2500)}\n`;
+        if (c === cmds[0] && /逾時/.test(r.note || '')) {
+          agAdd('ag-err', via === 'uart'
+            ? 'UART 沒有回應：確認已經登入 shell（不是停在 login: 或開機中）；如果是 U-Boot / RTOS，把「UART 等待」改成「其他」。'
+            : 'ADB 沒有回應。');
+          break;
+        }
+      }
+      deviceProfile = `（透過 ${via === 'adb' ? 'ADB' : 'UART'} 收集）\n` + text.slice(0, 12000);
+      agAdd('ag-info', '🔍 裝置資訊已收集，之後的問題 AI 都會參考。');
+      return true;
+    }
+    $('agentProbeBtn').addEventListener('click', async () => {
+      if (agBusy) return;
+      agBusy = true; agStop = false; setBusy(true);
+      try { await probe(); } finally { agBusy = false; setBusy(false); agStatus(''); }
+    });
+
+    // ── prompt ──
+    function systemPrompt() {
+      const conn = [
+        `ADB：${isAdbConnected ? '已連線' : '沒有連線'}${ag.target === 'uart' ? '（使用者設定不要用）' : ''}`,
+        `UART：${isConnected ? '已連線' : '沒有連線'}${ag.target === 'adb' ? '（使用者設定不要用）' : ''}，` +
+          (ag.uartWait === 'marker' ? '另一端是 Linux shell（會自動偵測指令結束）' : '另一端不是 Linux shell（U-Boot / RTOS 等），以一段時間沒輸出當作結束')
+      ].join('\n');
+      return `你是資深的嵌入式系統工程師，精通 Linux kernel / driver / device tree、Android（init、HAL、property、dumpsys、logcat、SELinux）、U-Boot 和 RTOS，也很會看 datasheet 操作暫存器。用繁體中文回答。
+使用者已經把開發板接好（ADB 和／或 UART），你可以直接在板子上下指令來調查和解決使用者的問題。你下的每個指令使用者都會在 console 看到。
+
+## 連線狀態
+${conn}
+
+## 工具
+每次回覆最多呼叫一個工具，格式必須完全是（放在回覆最後）：
+<tool>{"tool":"adb","cmd":"指令","timeout":20}</tool>      在 adb shell 執行（每次都是新的 shell，cd、變數不會保留；需要的話用 && 串起來）
+<tool>{"tool":"uart","cmd":"指令","timeout":10}</tool>     從 UART 送出一行；cmd 空字串 = 不送，只收一段時間的輸出（例如看開機 log）。可加 "wait":"idle"（不是 Linux shell 時）
+<tool>{"tool":"uart_ctrl_c"}</tool>                         對 UART 送 Ctrl+C
+<tool>{"tool":"ds_search","q":"關鍵字"}</tool>             在使用者給的 datasheet 找（暫存器名稱、位址、功能）
+<tool>{"tool":"ds_page","file":1,"page":12}</tool>          讀 datasheet 某一頁全文
+<tool>{"tool":"wait","seconds":5}</tool>                    等一下（例如 reboot 之後）
+可以在 <tool> 前面用一兩句話說明你要做什麼、為什麼。工具結果會在下一則訊息給你。
+不需要再呼叫工具時，直接寫最後的回答（不要有 <tool>）。
+
+## 規則
+- 先查清楚再動手：先用唯讀指令了解狀況（uname、/proc、/sys、dmesg、getprop、dumpsys、logcat -d、i2cdetect -y、devmem 讀、debugfs 的 clk_summary / gpio / pinctrl / regmap 等）。
+- 會改變板子的指令（寫暫存器 devmem ADDR W VALUE、i2cset、echo > /sys、rm、dd、mount、setprop、reboot、燒錄、U-Boot 的 mw / setenv / saveenv…）會先讓使用者確認；一次只做一個改變，說明目的，做完要讀回來驗證。改暫存器前先讀出原值並記下來，方便還原。
+- 不要跑不會結束的指令（logcat 要加 -d、top 要加 -n 1、cat /dev/xxx 不要用、ping 加 -c）。輸出太長就用 grep / head / tail。
+- 需要 root 時先看 id；adb 可以試 su -c "…"。
+- datasheet 的內容以 ds_search / ds_page 查到的為準，不要憑記憶編造暫存器位址或位元定義；位址要寫清楚是 physical base + offset。
+- 使用者使用的板子不在你的訓練資料裡的話，就靠指令查，不要猜。
+- 最後回答：## 結論（找到什麼）、## 做了哪些改變（沒有就寫沒有；有的話附還原方式）、## 建議（下一步、要改的 code / DTS / 設定）。` +
+        (deviceProfile ? `\n\n## 裝置資訊（探索結果）\n${deviceProfile}` : '') +
+        (datasheets.length ? `\n\n## 使用者給的 datasheet\n${datasheets.map((d, i) => `[${i + 1}] ${d.name}（${d.pages.length} 頁）`).join('\n')}` : '');
+    }
+
+    // keep the conversation within a size the LAN model can take: shrink the oldest tool results first
+    function trimHistory() {
+      const LIMIT = 60000;
+      let total = agHistory.reduce((n, m) => n + m.content.length, 0);
+      for (let i = 0; i < agHistory.length - 4 && total > LIMIT; i++) {
+        const m = agHistory[i];
+        if (m.role === 'user' && m.content.startsWith('[工具結果]') && m.content.length > 400) {
+          total -= m.content.length - 300;
+          m.content = m.content.slice(0, 300) + '\n…（較早的輸出已省略）';
+        }
+      }
+    }
+
+    async function callModel(bubble) {
+      agAbort = new AbortController();
+      const r = await fetch(apiBase() + '/chat/completions', {
+        method: 'POST', headers: headers(), signal: agAbort.signal,
+        body: JSON.stringify({ model: $('aiModel').value, stream: true, temperature: 0.2,
+          messages: [{ role: 'system', content: systemPrompt() }, ...agHistory] })
+      });
+      if (!r.ok) throw new Error(r.status + ' ' + await r.text());
+      const rd = r.body.getReader(), dec = new TextDecoder();
+      let buf = '', text = '';
+      while (true) {
+        const { done, value } = await rd.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split('\n'); buf = lines.pop();
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (data === '[DONE]') continue;
+          try {
+            const d = JSON.parse(data).choices?.[0]?.delta || {};
+            if (d.content) { text += d.content; bubble.textContent = text.replace(/<tool>[\s\S]*$/, '').trim() || '…'; agentLogEl.scrollTop = agentLogEl.scrollHeight; agStatus('AI 回覆中…'); }
+            else if (d.reasoning_content || d.reasoning) agStatus('AI 思考中…');
+          } catch {}
+        }
+      }
+      return text;
+    }
+    function parseTool(text) {
+      const m = text.match(/<tool>\s*([\s\S]*?)\s*<\/tool>/) || text.match(/<tool>\s*(\{[\s\S]*\})\s*$/);
+      if (!m) return null;
+      try { return JSON.parse(m[1].replace(/^```(json)?|```$/g, '')); } catch { return { bad: m[1] }; }
+    }
+
+    async function runTool(t, why) {
+      const num = (v, d, max) => Math.min(Math.max(+v || d, 1), max);
+      switch (t.tool) {
+        case 'adb': case 'uart': {
+          const via = t.tool;
+          if (via === 'adb' && !useAdb()) return `ADB 不能用（${isAdbConnected ? '使用者設定只用 UART' : '沒有連線'}）。`;
+          if (via === 'uart' && !useUart()) return `UART 不能用（${isConnected ? '使用者設定只用 ADB' : '沒有連線'}）。`;
+          let cmd = String(t.cmd ?? '');
+          if (needsConfirm(cmd)) {
+            const c = await agConfirm(via, cmd, why);
+            if (!c.run) return `使用者沒有讓你執行這個指令。${c.note ? '使用者說：' + c.note : ''}`;
+            cmd = c.cmd;
+            if (c.edited) agAdd('ag-info', `使用者改成：${cmd}`);
+          }
+          const wait = t.wait === 'idle' || t.wait === 'marker' ? t.wait : ag.uartWait;
+          const step = agAddStep(via, cmd || '（只收輸出）');
+          agStatus(`執行中：${cmd.slice(0, 60)}`);
+          const r = via === 'adb' ? await adbRun(cmd, num(t.timeout, 20, 300)) : await uartRun(cmd, num(t.timeout, 10, 300), wait);
+          step.done(clip(r.out), r.note);
+          return `$ ${cmd}\n${clip(r.out) || '（沒有輸出）'}${r.note ? `\n[${r.note}]` : ''}`;
+        }
+        case 'uart_ctrl_c':
+          if (!useUart()) return 'UART 不能用。';
+          await sendRawData('\x03'); agAdd('ag-info', '📡 送出 Ctrl+C');
+          return (await uartRun('', 3, 'idle')).out || '（沒有輸出）';
+        case 'ds_search': { const r = dsSearch(String(t.q || '')); agAddStep('📄 datasheet 搜尋', t.q).done(r); return r; }
+        case 'ds_page': { const r = dsPage(t.file, t.page); agAddStep('📄 datasheet', `[${t.file || 1}] 第 ${t.page} 頁`).done(r); return r; }
+        case 'wait': { const s = num(t.seconds, 3, 120); agAdd('ag-info', `⏳ 等 ${s} 秒`); for (let i = 0; i < s * 10 && !agStop; i++) await delay(100); return `等了 ${s} 秒`; }
+      }
+      return `沒有這個工具：${JSON.stringify(t).slice(0, 200)}`;
+    }
+
+    function setBusy(on) {
+      $('agentSendBtn').disabled = on; $('agentProbeBtn').disabled = on;
+      $('agentStopBtn').style.display = on ? '' : 'none';
+    }
+    async function agentSend() {
+      const q = $('agentInput').value.trim();
+      if (!q || agBusy) return;
+      if (!$('aiKey').value.trim()) { $('aiSettingsBox').open = true; aiPanel.style.display = 'block'; agStatus('請先在「AI Log 分析」的伺服器設定填入 API Key', 'err'); return; }
+      $('agentInput').value = '';
+      agBusy = true; agStop = false; setBusy(true);
+      agAdd('ag-user', q);
+      try {
+        if (!deviceProfile && (useAdb() || useUart())) await probe();
+        agHistory.push({ role: 'user', content: q });
+        for (let step = 0; step < MAX_STEPS && !agStop; step++) {
+          trimHistory();
+          const bubble = agAdd('ag-ai', '…');
+          agStatus('送出中…');
+          const text = await callModel(bubble);
+          agHistory.push({ role: 'assistant', content: text });
+          const tool = parseTool(text);
+          const shown = text.replace(/<tool>[\s\S]*?(<\/tool>|$)/g, '').trim();
+          if (shown) bubble.textContent = shown; else bubble.remove();
+          if (!tool) { agStatus('完成', 'ok'); return; }
+          if (tool.bad) { agHistory.push({ role: 'user', content: '[工具結果]\n<tool> 裡面不是正確的 JSON，請重新送一次。' }); continue; }
+          const result = await runTool(tool, shown);
+          agHistory.push({ role: 'user', content: '[工具結果]\n' + result });
+        }
+        if (agStop) agStatus('已停止');
+        else { agAdd('ag-info', `已經連續做了 ${MAX_STEPS} 步。要繼續的話，輸入「繼續」。`); agStatus(''); }
+      } catch (e) {
+        agStatus(agStop ? '已停止' : explainError(e), agStop ? '' : 'err');
+      } finally {
+        agBusy = false; agAbort = null; setBusy(false);
+      }
+    }
+    $('agentSendBtn').addEventListener('click', agentSend);
+    $('agentInput').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); agentSend(); } });
+    $('agentStopBtn').addEventListener('click', () => {
+      agStop = true;
+      agAbort?.abort();
+      agStream?.close?.().catch?.(() => {});
+      agConfirm.cancel?.();
+    });
+    $('agentResetBtn').addEventListener('click', () => {
+      if (agBusy) return;
+      agHistory = []; agentLogEl.textContent = ''; agStatus('新對話（裝置資訊和 datasheet 保留）');
+    });
+    $('agentForgetBtn').addEventListener('click', () => {
+      if (agBusy) return;
+      deviceProfile = ''; datasheets.length = 0; renderDsList(); agStatus('已清除裝置資訊和 datasheet（換板子時用）');
     });
   })();
 
