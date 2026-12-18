@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Serial &amp; ADB Console v1.2.1</title>
+  <title>Serial &amp; ADB Console v1.3.0</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; }
 
@@ -798,6 +798,9 @@
     .kb-h { display: flex; align-items: center; gap: 8px; margin: 10px 0 6px; color: #c0b0ff; font-weight: bold; font-size: 13px; }
     #kbList { max-height: 45vh; overflow: auto; }
     #kbList:empty::before { content: "還沒有紀錄。AI 回答完時按「✅ 解決了，存進知識庫」就會記在這裡。"; color: #4a6a8a; font-size: 12px; }
+    .kb-syn { width: 100%; min-height: 54px; resize: vertical; font-family: monospace; font-size: 12px; }
+    .ag-kbm { margin: 4px 0; padding: 6px 10px; background: #14122a; border: 1px solid #3a3a6a; border-radius: 6px; color: #c0b0ff; font-size: 12px; white-space: pre-wrap; }
+    .ag-kbm button { margin: 4px 6px 0 0; font-size: 11px; padding: 2px 8px; }
     .kb-case { margin: 4px 0; padding: 4px 8px; background: #0f1a2e; border: 1px solid #22304a; border-radius: 5px; font-size: 12px; }
     .kb-case summary { cursor: pointer; color: #d0e0f0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .kb-case textarea { width: 100%; min-height: 60px; resize: vertical; font-family: monospace; margin: 2px 0 6px; }
@@ -828,7 +831,7 @@
       <div class="panel-head">
         <h2 id="consoleTitle">Console</h2>
         <!-- 版本：每次推新功能或修正就改這裡（也改上面的 <title>），並打同名的 git tag -->
-        <span class="app-ver" title="minicom 版本">v1.2.1</span>
+        <span class="app-ver" title="minicom 版本">v1.3.0</span>
         <button class="view-toggle" data-target="uart" title="Show/hide UART console &amp; script builder">📡 UART</button>
         <button class="view-toggle" data-target="adb" title="Show/hide ADB console &amp; script builder">🤖 ADB</button>
       </div>
@@ -1173,6 +1176,8 @@
         </div>
         <div class="kb-h">📝 板子筆記 <span class="mono-note">確認過的事實，每次都會給 AI，而且最優先參考</span></div>
         <textarea id="agentNotes" class="ai-input" placeholder="寫這塊板子的已知事實，AI 就不用每次重新猜。例：&#10;- SoC：Amlogic A311D，Android 11&#10;- 聲音：功放 TAS2562；播放用 /bin/fct-cmd audio -play /etc/audio_ux/tone_button.wav 1&#10;- 音量：fct-cmd audio -gain amp 10&#10;- LED 不用管"></textarea>
+        <div class="kb-h">🔤 同義詞 <span class="mono-note">一行一組，用 = 隔開；找以前的紀錄時，同一組的字算同一件事（晶片代號、公司內部叫法都可以寫）</span></div>
+        <textarea id="agentSyn" class="ai-input kb-syn" placeholder="例：&#10;藍牙 = BT = RTL8761 = hci0&#10;開聲音 = 出聲 = 喇叭沒聲音 = TAS2562&#10;wifi = wlan0 = SPPC_SW2"></textarea>
         <div class="kb-h">🗂 問題紀錄 <span class="mono-note">問新問題時，會自動找以前類似的紀錄給 AI</span>
           <input id="kbSearch" class="ai-input" placeholder="搜尋問題或答案…" style="margin-left: auto; width: 200px;">
         </div>
@@ -5960,7 +5965,17 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     let agTopic = [];   // playbooks for the current conversation (from the questions asked so far)
 
-    const NOTES_KEY = 'ai_agent_notes', CASES_KEY = 'ai_agent_cases';
+    const NOTES_KEY = 'ai_agent_notes', CASES_KEY = 'ai_agent_cases', SYN_KEY = 'ai_agent_synonyms';
+    try { $('agentSyn').value = localStorage.getItem(SYN_KEY) || ''; } catch {}
+    // the user's own synonym groups: 「藍牙 = BT = RTL8761」 → one regex per group
+    let userSyn = [];
+    function parseSyn() {
+      const esc = w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      userSyn = $('agentSyn').value.split('\n').map(l => l.replace(/^\s*[-*•]\s*/, '').split(/[=＝,，、]/).map(w => w.trim().toLowerCase()).filter(Boolean))
+        .filter(g => g.length > 1).map((g, i) => ['u' + i, new RegExp(g.map(w => /^[a-z0-9_.\-]+$/.test(w) ? `\\b${esc(w)}\\b` : esc(w)).join('|'))]);
+    }
+    parseSyn();
+    $('agentSyn').addEventListener('input', () => { try { localStorage.setItem(SYN_KEY, $('agentSyn').value); } catch {} parseSyn(); });
     let kbCases = [];
     try { $('agentNotes').value = localStorage.getItem(NOTES_KEY) || ''; } catch {}
     try { kbCases = JSON.parse(localStorage.getItem(CASES_KEY)) || []; } catch {}
@@ -5977,6 +5992,24 @@ document.addEventListener('DOMContentLoaded', () => {
     $('kbSearch').addEventListener('input', () => renderKb());
 
     // words for "is this a similar problem": English / numbers as words, Chinese as character pairs
+    // the same thing said in different words, so 「藍牙」 finds a record written as 「BT」
+    const KB_SYNONYMS = Object.entries({
+      bt: /藍[牙芽]|\bbt\b|bluetooth|hci\d|hciconfig|bluez|\bble\b/,
+      wifi: /wi-?fi|\bwlan|無線網|\bwpa|\bssid|\b802\.11|\biw\b|熱點|\bap\b/,
+      net: /網路|網卡|ethernet|\beth\d|\bdhcp|\bip\b|ping|連不上網/,
+      audio: /聲音|音[訊效量樂]|出聲|喇叭|\baudio|\bsound|speaker|\balsa\b|tinymix|tinyplay|aplay|\bwav\b|codec|功放|\bamp\b|\bi2s\b|\btdm\b/,
+      mic: /麥克風|錄音|\bmic\b|microphone|arecord|tinycap/,
+      display: /螢幕|顯示|面板|\blcd|\bhdmi|\bmipi|\bdsi\b|\bdrm\b|backlight|背光|畫面/,
+      camera: /相機|鏡頭|攝影|camera|\bisp\b|\bv4l2|sensor|\bcsi\b/,
+      usb: /\busb|\botg\b|\btype-?c\b|\bgadget/,
+      storage: /\bemmc|\bmmc|\bsd卡|\bsdcard|\bnand|\bflash|燒錄|分區|partition|\bmount/,
+      power: /電源|供電|電壓|\bpmic|regulator|電池|battery|充電|charger|休眠|suspend|sleep|功耗/,
+      boot: /開機|boot|u-?boot|\bkernel panic|\bpanic\b|起不來|卡住|重開/,
+      led: /\bled|燈/,
+      key: /按鍵|按鈕|\bkey\b|button|\bgpio-keys|getevent|evtest|觸控|touch/,
+      i2c: /\bi2c|\bspi\b|\buart\b|\bgpio\b|暫存器|register|devmem/,
+      thermal: /溫度|thermal|過熱|風扇|\bfan\b/,
+    });
     function kbTokens(t) {
       const set = new Set();
       t = String(t || '').toLowerCase();
@@ -5985,35 +6018,40 @@ document.addEventListener('DOMContentLoaded', () => {
         if (run.length === 1) set.add(run);
         for (let i = 0; i + 1 < run.length; i++) set.add(run.slice(i, i + 2));
       }
+      for (const [g, re] of KB_SYNONYMS.concat(userSyn)) if (re.test(t)) set.add('#' + g);   // 藍牙 = BT = bluetooth …, plus the user's own
       return set;
     }
     function scoreCases(q) {
       const qa = kbTokens(q);
       if (!qa.size) return [];
       return kbCases.map(c => {
-        const cq = kbTokens(c.question), cAll = kbTokens(c.question + '\n' + (c.answer || '') + '\n' + (c.cmds || []).join('\n'));
+        const cq = kbTokens(c.question + '\n' + (c.tags || '')), cAll = kbTokens(c.question + '\n' + (c.tags || '') + '\n' + (c.answer || '') + '\n' + (c.cmds || []).join('\n'));
         let hq = 0, ha = 0; for (const w of qa) { if (cq.has(w)) hq++; if (cAll.has(w)) ha++; }
         // question vs question, or how much of what is asked shows up anywhere in the record (answer, commands)
-        const score = Math.max(hq / Math.sqrt(qa.size * Math.max(cq.size, 1)), 0.3 * ha / qa.size) + (c.solved ? 0.03 : 0);
-        return { c, score };
+        const raw = Math.max(hq / Math.sqrt(qa.size * Math.max(cq.size, 1)), 0.3 * ha / qa.size);
+        return { c, raw, score: raw + (c.solved ? 0.03 : 0) };
       }).sort((a, b) => b.score - a.score);
     }
+    const MATCH_AT = 0.15;
     function similarCases(q, n = 3) {
-      return scoreCases(q).filter(x => x.score >= 0.15).slice(0, n).map(x => x.c);
+      return scoreCases(q).filter(x => x.score >= MATCH_AT).slice(0, n).map(x => x.c);
     }
     // the model asks the knowledge base itself
     function kbSearch(q) {
       q = String(q || '').trim();
       if (!kbCases.length) return '知識庫是空的。';
       const words = q.toLowerCase().split(/[\s,，、]+/).filter(Boolean);
-      const sub = kbCases.filter(c => { const all = (c.question + '\n' + c.answer + '\n' + (c.cmds || []).join('\n')).toLowerCase().replace(/[-_]/g, '');
+      const sub = kbCases.filter(c => { const all = (c.question + '\n' + (c.tags || '') + '\n' + c.answer + '\n' + (c.cmds || []).join('\n')).toLowerCase().replace(/[-_]/g, '');
         return words.length && words.every(w => all.includes(w.replace(/[-_]/g, ''))); });
-      const list = [...sub, ...scoreCases(q).filter(x => x.score >= 0.08).map(x => x.c)].filter((c, i, a) => a.indexOf(c) === i).slice(0, 3);
+      const groups = KB_SYNONYMS.concat(userSyn).filter(([, re]) => re.test(q.toLowerCase()));
+      const syn = groups.length ? kbCases.filter(c => { const all = (c.question + '\n' + (c.tags || '') + '\n' + c.answer + '\n' + (c.cmds || []).join('\n')).toLowerCase();
+        return groups.every(([, re]) => re.test(all)); }).sort((a, b) => (b.solved - a.solved) || (b.updated - a.updated)) : [];
+      const list = [...sub, ...syn, ...scoreCases(q).filter(x => x.score >= 0.08).map(x => x.c)].filter((c, i, a) => a.indexOf(c) === i).slice(0, 3);
       if (!list.length) return `知識庫裡找不到跟「${q}」有關的紀錄。`;
       return list.map(caseText).join('\n\n');
     }
     const caseText = c => `### ${c.solved ? '✅ 已解決' : '❔ 還沒確定解決'}（${fmtDate(c.updated)}）：${c.question.slice(0, 400)}\n答案／解法：\n${(c.answer || '').slice(0, 1500)}\n` +
-      ((c.cmds || []).length ? `當時用過的指令：\n${c.cmds.slice(-15).join('\n')}\n` : '');
+      (c.tags ? `關鍵字：${c.tags}\n` : '') + ((c.cmds || []).length ? `當時用過的指令：\n${c.cmds.slice(-15).join('\n')}\n` : '');
 
     const fmtDate = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
     function renderKb() {
@@ -6021,7 +6059,7 @@ document.addEventListener('DOMContentLoaded', () => {
       box.textContent = '';
       const f = $('kbSearch').value.trim().toLowerCase();
       const list = kbCases.slice().sort((a, b) => b.updated - a.updated)
-        .filter(c => !f || (c.question + '\n' + c.answer + '\n' + (c.cmds || []).join('\n')).toLowerCase().includes(f));
+        .filter(c => !f || (c.question + '\n' + (c.tags || '') + '\n' + c.answer + '\n' + (c.cmds || []).join('\n')).toLowerCase().includes(f));
       for (const c of list) {
         const d = document.createElement('details');
         d.className = 'kb-case';
@@ -6043,7 +6081,8 @@ document.addEventListener('DOMContentLoaded', () => {
         del.onclick = () => { if (!confirm('刪除這筆紀錄？')) return; kbCases = kbCases.filter(x => x !== c); saveCases(); notesInfo(); renderKb(); };
         row.append(lab, del);
         const cl = document.createElement('div'); cl.textContent = '用過的指令：';
-        d.append(sum, ...field('問題：', 'question'), ...field('答案／解法（可以自己改得更精簡）：', 'answer'), cl, cmds, row);
+        const [tl, tt] = field('關鍵字（別的說法、晶片代號…；問到這些字就會找到這筆）：', 'tags'); tt.style.minHeight = '28px'; tt.rows = 1;
+        d.append(sum, ...field('問題：', 'question'), tl, tt, ...field('答案／解法（可以自己改得更精簡）：', 'answer'), cl, cmds, row);
         box.appendChild(d);
       }
       notesInfo();
@@ -6051,7 +6090,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // ── export / import (one file: notes + cases) ──
     $('kbExport').addEventListener('click', () => {
-      const data = { app: 'minicom', kind: 'knowledge', version: 2, exported: new Date().toISOString(), notes: $('agentNotes').value, cases: kbCases,
+      const data = { app: 'minicom', kind: 'knowledge', version: 2, exported: new Date().toISOString(), notes: $('agentNotes').value, synonyms: $('agentSyn').value, cases: kbCases,
         datasheets: datasheets.map(d => ({ name: d.name, pages: d.pages })) };
       const d = new Date(), pad = n => String(n).padStart(2, '0');
       const a = document.createElement('a');
@@ -6079,6 +6118,11 @@ document.addEventListener('DOMContentLoaded', () => {
         let data;
         try { data = JSON.parse(text); } catch { agStatus(`${f.name} 不是正確的 JSON`, 'err'); return; }
         mergeNotes(data.notes, f.name);
+        if (data.synonyms) {   // add the groups we don't have yet
+          const have = new Set($('agentSyn').value.split('\n').map(l => l.trim()).filter(Boolean));
+          const add = String(data.synonyms).split('\n').map(l => l.trim()).filter(l => l && !have.has(l));
+          if (add.length) { $('agentSyn').value = ($('agentSyn').value.trim() ? $('agentSyn').value.trim() + '\n' : '') + add.join('\n'); $('agentSyn').dispatchEvent(new Event('input')); }
+        }
         for (const c of Array.isArray(data.cases) ? data.cases : []) {
           if (!c || !c.question) continue;
           const old = kbCases.find(x => x.id === c.id);
@@ -6099,6 +6143,30 @@ document.addEventListener('DOMContentLoaded', () => {
     // ── record of the current conversation ──
     let agCase = null;          // the case saved for this conversation (updated if saved again)
     let agQuestions = [], agCmds = [], agRefCases = [];
+    let agRecent = [];   // tool calls since the last change to the board, to catch the model going round in circles
+    // show what the knowledge base search found for this question; near misses get a button so the user can say "this one"
+    function showKbMatch(q) {
+      if (!kbCases.length) return;
+      const title = c => `${c.solved ? '✅' : '❔'} ${c.question.split('\n')[0].slice(0, 60)}`;
+      const box = document.createElement('div'); box.className = 'ag-kbm';
+      const near = scoreCases(agQuestions.join('\n')).filter(x => !agRefCases.includes(x.c) && x.c !== agCase && x.raw >= 0.05).slice(0, 4);
+      box.textContent = (agRefCases.length ? `📚 知識庫找到 ${agRefCases.length} 筆類似的紀錄，已經給 AI 參考：\n${agRefCases.map(title).join('\n')}`
+        : `📚 知識庫（${kbCases.length} 筆）沒有自動找到類似的紀錄。`) +
+        (near.length ? `\n${agRefCases.length ? '其他' : ''}比較接近、但沒選上的：點一下就交給 AI，並把這次的說法記成那筆的關鍵字，下次就找得到` : '\n要讓它找得到：在 📚 知識庫把這次的說法加進那筆的「關鍵字」，或加一組「同義詞」');
+      for (const { c } of near) {
+        const b = document.createElement('button'); b.className = 'pane-btn'; b.textContent = '📎 ' + title(c);
+        b.onclick = () => {
+          b.disabled = true; b.textContent = '✔ ' + title(c);
+          if (!agRefCases.includes(c)) agRefCases.push(c);
+          const kw = q.replace(/\s+/g, ' ').trim().slice(0, 60);
+          if (!(c.tags || '').includes(kw)) { c.tags = (c.tags ? c.tags + '、' : '') + kw; saveCases(); }
+          const msg = `（使用者指定參考知識庫的紀錄：「${c.question.split('\n')[0].slice(0, 80)}」，內容在系統訊息裡，先照它的做法做）`;
+          if (agBusy) agPending.push(msg); else $('agentInput').value = ($('agentInput').value ? $('agentInput').value + '\n' : '') + msg;
+        };
+        box.appendChild(document.createElement('br')); box.appendChild(b);
+      }
+      agentLogEl.appendChild(box); agentLogEl.scrollTop = agentLogEl.scrollHeight;
+    }
     function offerSave(answer) {
       const box = document.createElement('div'); box.className = 'ag-save';
       const mk = (label, solved) => {
@@ -6341,11 +6409,13 @@ ${conn}
       agQuestions.push(q);
       for (const c of similarCases(agQuestions.join('\n'))) if (!agRefCases.includes(c)) agRefCases.push(c);
       agRefCases = agRefCases.filter(c => c !== agCase).slice(-3);
-      if (agRefCases.length) agAdd('ag-pb', `📚 知識庫裡有 ${agRefCases.length} 筆類似的紀錄，已經給 AI 參考：\n` +
-        agRefCases.map(c => `${c.solved ? '✅' : '❔'} ${c.question.split('\n')[0].slice(0, 60)}`).join('\n'));
+      showKbMatch(q);
+      agRecent = [];
       try {
         if (!deviceProfile && (useAdb() || useUart())) await probe();
-        agHistory.push({ role: 'user', content: q });
+        agHistory.push({ role: 'user', content: q + (agRefCases.length
+          ? '\n\n（系統提示：知識庫裡有類似問題的紀錄，在系統訊息「知識庫裡已經解決過的類似問題」，先照那裡成功的做法做。）'
+          : kbCases.length ? '\n\n（系統提示：自動搜尋知識庫沒找到類似的紀錄；開始摸索前，先用 kb_search 換一兩個關鍵字查查看。）' : '') });
         for (let step = 0; step < MAX_STEPS && !agStop; step++) {
           trimHistory();
           const bubble = agAdd('ag-ai', '…');
@@ -6387,7 +6457,25 @@ ${conn}
             agAdd('ag-err', '⚠️ AI 送的工具格式壞了，請它重送：\n' + tool.bad.slice(0, 300));
             agHistory.push({ role: 'user', content: '[工具結果]\n<tool> 裡面不是正確的 JSON，請重新送一次，格式例如 <tool>{"tool":"adb","cmd":"ls /sys/class/net"}</tool>。' + takePending() }); continue;
           }
+          // the same call again with nothing changed in between: don't run it, tell the model to move on; the third time, stop
+          const key = JSON.stringify([tool.tool, String(tool.cmd ?? tool.q ?? '').trim(), tool.file, tool.page]);
+          const times = agRecent.filter(k => k === key).length;
+          if (times && tool.tool !== 'wait' && !(tool.tool === 'uart' && !String(tool.cmd || '').trim())) {
+            if (times >= 2) {
+              agAdd('ag-err', `AI 一直重複同一個動作（${tool.tool} ${String(tool.cmd ?? tool.q ?? '').slice(0, 80)}），先停下來。\n可以給它提示（例如知識庫裡的做法、或你看到的現象）再送出，或換一個模型。`);
+              agHistory.push({ role: 'user', content: '[工具結果]\n你已經重複同一個動作三次，系統把你停下來了。等使用者的指示。' });
+              agStatus('AI 在原地打轉，已停下', 'err'); return;
+            }
+            agRecent.push(key);
+            const kb = kbCases.length ? kbSearch(agQuestions.join(' ') + ' ' + String(tool.cmd ?? tool.q ?? '')) : '';
+            agAdd('ag-info', '↺ AI 想再跑一次剛剛跑過的指令，沒有執行，請它換個方向');
+            agHistory.push({ role: 'user', content: '[工具結果]\n⚠️ 這個動作你剛剛已經做過了，結果在上面的對話裡，系統不會再跑一次。不要重複：根據已經拿到的結果往下一步走（換別的指令、查知識庫或 datasheet），或是寫出結論問使用者。' +
+              (kb && !/找不到|是空的/.test(kb) ? `\n\n知識庫裡可能有用的紀錄：\n${kb}` : '') + takePending() });
+            continue;
+          }
+          agRecent.push(key);
           const result = await runTool(tool, shown);
+          if ((tool.tool === 'adb' || tool.tool === 'uart') && needsConfirm(String(tool.cmd || ''))) agRecent = [];   // the board changed: re-checking is fine
           const extra = takePending();
           agHistory.push({ role: 'user', content: '[工具結果]\n' + (extra ? `★ ${extra.trim()}\n\n` : '') + result });
         }
@@ -6410,7 +6498,7 @@ ${conn}
     });
     $('agentResetBtn').addEventListener('click', () => {
       if (agBusy) return;
-      agHistory = []; agTopic = []; agQuestions = []; agCmds = []; agRefCases = []; agCase = null; agentLogEl.textContent = ''; agStatus('新對話（裝置資訊和 datasheet 保留）');
+      agHistory = []; agTopic = []; agQuestions = []; agCmds = []; agRefCases = []; agRecent = []; agCase = null; agentLogEl.textContent = ''; agStatus('新對話（裝置資訊和 datasheet 保留）');
     });
     $('agentForgetBtn').addEventListener('click', () => {
       if (agBusy) return;
