@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Serial &amp; ADB Console v1.1.0</title>
+  <title>Serial &amp; ADB Console v1.1.1</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; }
 
@@ -818,7 +818,7 @@
       <div class="panel-head">
         <h2 id="consoleTitle">Console</h2>
         <!-- 版本：每次推新功能或修正就改這裡（也改上面的 <title>），並打同名的 git tag -->
-        <span class="app-ver" title="minicom 版本">v1.1.0</span>
+        <span class="app-ver" title="minicom 版本">v1.1.1</span>
         <button class="view-toggle" data-target="uart" title="Show/hide UART console &amp; script builder">📡 UART</button>
         <button class="view-toggle" data-target="adb" title="Show/hide ADB console &amp; script builder">🤖 ADB</button>
       </div>
@@ -5976,6 +5976,7 @@ ${conn}
 
 ## 規則
 - 先判斷使用者要處理的是哪個子系統（例如「開聲音」= 音訊輸出：音效卡、mixer、codec、功放，不是 LED），只查跟它有關的東西；探索結果裡無關的介面不要去碰。不確定使用者指的是什麼就先問。
+- 使用者在過程中說的話（工具結果裡用 ★ 標出來的）比你原本的計畫優先：下一則回覆先用一句話回應他，然後照他說的改做法（例如他說「有 .wav」，就先去找 .wav 檔、用它播放）。
 - 有「板子筆記」的話，裡面寫的是使用者確認過的事實，優先照著做，不要再去猜。
 - 先查清楚再動手：先用唯讀指令了解狀況（uname、/proc、/sys、dmesg、getprop、dumpsys、logcat -d、i2cdetect -y、devmem 讀、debugfs 的 clk_summary / gpio / pinctrl / regmap 等）。
 - 會改變板子的指令（寫暫存器 devmem ADDR W VALUE、i2cset、echo > /sys、rm、dd、mount、setprop、reboot、燒錄、U-Boot 的 mw / setenv / saveenv…）會先讓使用者確認；一次只做一個改變，說明目的，做完要讀回來驗證。改暫存器前先讀出原值並記下來，方便還原。
@@ -6093,7 +6094,8 @@ ${conn}
           agStatus(`執行中：${cmd.slice(0, 60)}`);
           const r = via === 'adb' ? await adbRun(cmd, num(t.timeout, 20, 300)) : await uartRun(cmd, num(t.timeout, 10, 300), wait);
           step.done(clip(r.out), r.note);
-          return `$ ${cmd}\n${clip(r.out) || '（沒有輸出）'}${r.note ? `\n[${r.note}]` : ''}${said}`;
+          return (said ? `★ 使用者說的話（先回應這個，再決定下一步）：${said.trim()}\n\n` : '') +
+            `$ ${cmd}\n${clip(r.out) || '（沒有輸出）'}${r.note ? `\n[${r.note}]` : ''}`;
         }
         case 'uart_ctrl_c':
           if (!useUart()) return 'UART 不能用。';
@@ -6173,7 +6175,8 @@ ${conn}
           }
           if (tool.bad) { agHistory.push({ role: 'user', content: '[工具結果]\n<tool> 裡面不是正確的 JSON，請重新送一次。' + takePending() }); continue; }
           const result = await runTool(tool, shown);
-          agHistory.push({ role: 'user', content: '[工具結果]\n' + result + takePending() });
+          const extra = takePending();
+          agHistory.push({ role: 'user', content: '[工具結果]\n' + (extra ? `★ ${extra.trim()}\n\n` : '') + result });
         }
         if (agStop) agStatus('已停止');
         else { agAdd('ag-info', `已經連續做了 ${MAX_STEPS} 步。要繼續的話，輸入「繼續」。`); agStatus(''); }
