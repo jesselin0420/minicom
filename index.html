@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Serial &amp; ADB Console v1.2.0</title>
+  <title>Serial &amp; ADB Console v1.2.1</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; }
 
@@ -828,7 +828,7 @@
       <div class="panel-head">
         <h2 id="consoleTitle">Console</h2>
         <!-- 版本：每次推新功能或修正就改這裡（也改上面的 <title>），並打同名的 git tag -->
-        <span class="app-ver" title="minicom 版本">v1.2.0</span>
+        <span class="app-ver" title="minicom 版本">v1.2.1</span>
         <button class="view-toggle" data-target="uart" title="Show/hide UART console &amp; script builder">📡 UART</button>
         <button class="view-toggle" data-target="adb" title="Show/hide ADB console &amp; script builder">🤖 ADB</button>
       </div>
@@ -5616,7 +5616,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const RO_CMDS = new Set(('ls cat head tail grep egrep fgrep find stat file wc sort uniq cut tr awk echo printf dmesg getprop uname id ' +
       'whoami ps free df du lsmod lsof netstat ss which command type hexdump xxd od strings md5sum sha1sum sha256sum date uptime env ' +
       'printenv dumpsys getenforce i2cdetect i2cget i2cdump gpioget gpiodetect gpioinfo lsusb lspci readlink realpath basename dirname ' +
-      'true test [ sleep busybox toybox nproc getconf vmstat iostat pidof pgrep cmp diff ethtool iw iwconfig wpa_cli hciconfig ' +
+      'true test [ sleep busybox toybox nproc getconf vmstat iostat pidof pgrep cmp diff ethtool iwconfig hciconfig ' +
       'version bdinfo md help coninfo clocks dm base crc32 cmp ver').split(' '));
     function splitSegments(cmd) {
       // split on ; && || | and newlines (outside quotes is good enough for this check)
@@ -5643,6 +5643,10 @@ document.addEventListener('DOMContentLoaded', () => {
         case 'v4l2-ctl': return !has(/^--set|^-c$|^--stream/);
         case 'media-ctl': return has(/^-p$|^--print/);
         case 'fw_printenv': return true;
+        case 'rfkill': return !args.length || /^(list|event)$/.test(args[0]);
+        case 'iw': return !has(/^(set|connect|disconnect|add|del|ibss|mesh|offchannel|reg)$/) || has(/^get$/);
+        case 'wpa_cli': { const sub = args.find((a, i) => !/^-/.test(a) && !/^-[ipg]$/.test(args[i - 1] || '')) || '';
+          return /^(status|scan|scan_results|list_networks|get_network|ping|signal_poll|interface|get|mib|bss|list_creds)$/.test(sub); }
         case 'i2c': return /^(probe|md|dev|bus|speed)$/.test(args[0] || '') && !(args[0] === 'speed' && args[1]);   // U-Boot
         case 'mmc': case 'sf': case 'nand': return /^(info|list|part|probe|dev)$/.test(args[0] || '');
         case 'fdt': return /^(print|list|header)$/.test(args[0] || '');
@@ -5976,22 +5980,40 @@ document.addEventListener('DOMContentLoaded', () => {
     function kbTokens(t) {
       const set = new Set();
       t = String(t || '').toLowerCase();
-      for (const w of t.match(/[a-z0-9_.\-]{2,}/g) || []) set.add(w);
+      for (const w of t.match(/[a-z0-9_.\-]{2,}/g) || []) { set.add(w); set.add(w.replace(/[-_.]/g, '')); }
       for (const run of t.match(/[\u4e00-\u9fff]+/g) || []) {
         if (run.length === 1) set.add(run);
         for (let i = 0; i + 1 < run.length; i++) set.add(run.slice(i, i + 2));
       }
       return set;
     }
-    function similarCases(q, n = 3) {
+    function scoreCases(q) {
       const qa = kbTokens(q);
       if (!qa.size) return [];
       return kbCases.map(c => {
-        const ca = kbTokens(c.question);
-        let hit = 0; for (const w of qa) if (ca.has(w)) hit++;
-        return { c, score: hit / Math.sqrt(qa.size * Math.max(ca.size, 1)) + (c.solved ? 0.02 : 0) };
-      }).filter(x => x.score >= 0.18).sort((a, b) => b.score - a.score).slice(0, n).map(x => x.c);
+        const cq = kbTokens(c.question), cAll = kbTokens(c.question + '\n' + (c.answer || '') + '\n' + (c.cmds || []).join('\n'));
+        let hq = 0, ha = 0; for (const w of qa) { if (cq.has(w)) hq++; if (cAll.has(w)) ha++; }
+        // question vs question, or how much of what is asked shows up anywhere in the record (answer, commands)
+        const score = Math.max(hq / Math.sqrt(qa.size * Math.max(cq.size, 1)), 0.3 * ha / qa.size) + (c.solved ? 0.03 : 0);
+        return { c, score };
+      }).sort((a, b) => b.score - a.score);
     }
+    function similarCases(q, n = 3) {
+      return scoreCases(q).filter(x => x.score >= 0.15).slice(0, n).map(x => x.c);
+    }
+    // the model asks the knowledge base itself
+    function kbSearch(q) {
+      q = String(q || '').trim();
+      if (!kbCases.length) return '知識庫是空的。';
+      const words = q.toLowerCase().split(/[\s,，、]+/).filter(Boolean);
+      const sub = kbCases.filter(c => { const all = (c.question + '\n' + c.answer + '\n' + (c.cmds || []).join('\n')).toLowerCase().replace(/[-_]/g, '');
+        return words.length && words.every(w => all.includes(w.replace(/[-_]/g, ''))); });
+      const list = [...sub, ...scoreCases(q).filter(x => x.score >= 0.08).map(x => x.c)].filter((c, i, a) => a.indexOf(c) === i).slice(0, 3);
+      if (!list.length) return `知識庫裡找不到跟「${q}」有關的紀錄。`;
+      return list.map(caseText).join('\n\n');
+    }
+    const caseText = c => `### ${c.solved ? '✅ 已解決' : '❔ 還沒確定解決'}（${fmtDate(c.updated)}）：${c.question.slice(0, 400)}\n答案／解法：\n${(c.answer || '').slice(0, 1500)}\n` +
+      ((c.cmds || []).length ? `當時用過的指令：\n${c.cmds.slice(-15).join('\n')}\n` : '');
 
     const fmtDate = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
     function renderKb() {
@@ -6123,13 +6145,15 @@ ${conn}
 <tool>{"tool":"ds_search","q":"關鍵字"}</tool>             在使用者給的 datasheet 找（暫存器名稱、位址、功能）
 <tool>{"tool":"ds_page","file":1,"page":12}</tool>          讀 datasheet 某一頁全文
 <tool>{"tool":"wait","seconds":5}</tool>                    等一下（例如 reboot 之後）
+<tool>{"tool":"kb_search","q":"wifi 連線"}</tool>          查使用者的知識庫（以前處理過的問題和成功的解法、指令）
 可以在 <tool> 前面用一兩句話說明你要做什麼、為什麼。工具結果會在下一則訊息給你。
 不需要再呼叫工具時，直接寫最後的回答（不要有 <tool>）。
 
 ## 規則
 - 先判斷使用者要處理的是哪個子系統（例如「開聲音」= 音訊輸出：音效卡、mixer、codec、功放，不是 LED），只查跟它有關的東西；探索結果裡無關的介面不要去碰。不確定使用者指的是什麼就先問。
 - 使用者在過程中說的話（工具結果裡用 ★ 標出來的）比你原本的計畫優先：下一則回覆先用一句話回應他，然後照他說的改做法（例如他說「有 .wav」，就先去找 .wav 檔、用它播放）。
-- 知識庫裡有「已解決」的類似問題時，先照當時的解法做（先用一兩個唯讀指令確認是同樣的情況），不要從頭摸索；不適用再自己查。
+- 動手之前先看知識庫：下面有「知識庫裡已經解決過的類似問題」就直接照當時成功的指令做（先用一兩個唯讀指令確認是同樣的情況），不要從頭摸索；沒有列出來但「知識庫目錄」裡有看起來相關的，先用 kb_search 查出來看。照做失敗了才自己查，並說明跟上次哪裡不一樣。
+- 工具的 JSON 要正確：字串裡的 " 要寫成 \\"，不要寫 \\| \\$ 這種跳脫。
 - 有「板子筆記」的話，裡面寫的是使用者確認過的事實，優先照著做，不要再去猜。
 - 先查清楚再動手：先用唯讀指令了解狀況（uname、/proc、/sys、dmesg、getprop、dumpsys、logcat -d、i2cdetect -y、devmem 讀、debugfs 的 clk_summary / gpio / pinctrl / regmap 等）。
 - 會改變板子的指令（寫暫存器 devmem ADDR W VALUE、i2cset、echo > /sys、rm、dd、mount、setprop、reboot、燒錄、U-Boot 的 mw / setenv / saveenv…）會先讓使用者確認；一次只做一個改變，說明目的，做完要讀回來驗證。改暫存器前先讀出原值並記下來，方便還原。
@@ -6140,9 +6164,9 @@ ${conn}
 - 最後回答：## 結論（找到什麼）、## 做了哪些改變（沒有就寫沒有；有的話附還原方式）、## 建議（下一步、要改的 code / DTS / 設定）。
 - 如果這次查到了值得記下來的板子事實（例如 codec 型號與 I2C 位址、功放 GPIO、正確的 mixer 設定、哪個指令能出聲），在最後加一段「## 建議加入板子筆記」，每行一條「- ...」，只寫確認過的事實。` +
         ($('agentNotes').value.trim() ? `\n\n## 板子筆記（使用者寫的，最優先參考）\n${$('agentNotes').value.trim().slice(0, 6000)}` : '') +
-        (agRefCases.length ? `\n\n## 以前處理過的類似問題（使用者的知識庫）\n` + agRefCases.map(c =>
-          `### ${c.solved ? '已解決' : '還沒確定解決'}：${c.question.slice(0, 400)}\n答案／解法：\n${(c.answer || '').slice(0, 1500)}\n` +
-          ((c.cmds || []).length ? `當時用過的指令：\n${c.cmds.slice(-12).join('\n')}\n` : '')).join('\n') : '') +
+        (agRefCases.length ? `\n\n## 知識庫裡已經解決過的類似問題（先照這個做！）\n` + agRefCases.map(caseText).join('\n') : '') +
+        (kbCases.length ? `\n\n## 知識庫目錄（要看內容用 kb_search）\n` + kbCases.slice().sort((a, b) => b.updated - a.updated).slice(0, 40)
+          .map(c => `- ${c.solved ? '✅' : '❔'} ${c.question.split('\n')[0].slice(0, 80)}`).join('\n') : '') +
         (agTopic.length ? `\n\n## 這個問題相關的排查手冊\n${agTopic.map(p => `### ${p.name}\n${p.text}`).join('\n\n')}` : '') +
         (deviceProfile ? `\n\n## 裝置資訊（探索結果）\n${deviceProfile}` : '') +
         (datasheets.length ? `\n\n## 使用者給的 datasheet\n${datasheets.map((d, i) => `[${i + 1}] ${d.name}（${d.pages.length} 頁）`).join('\n')}` : '');
@@ -6207,9 +6231,9 @@ ${conn}
       // a native tool call → same text protocol
       if (!/<tool>/.test(text) && calls.length) {
         const c = calls.find(Boolean);
-        let args = {}; try { args = JSON.parse(c.args || '{}'); } catch {}
+        const args = looseJson(c.args || '{}') || {};
         const name = c.name.replace(/^.*\./, '');
-        text += `\n<tool>${JSON.stringify({ tool: args.tool || name, ...args })}</tool>`;
+        text = text.replace(/<\/?tool>/g, '') + `\n<tool>${JSON.stringify(fixTool({ tool: TOOL_NAMES.includes(name) ? name : args.tool || name, ...args, ...(TOOL_NAMES.includes(name) ? { tool: name } : {}) }))}</tool>`;
       }
       // the answer / tool call ended up in the "thinking" part only
       if (!text.trim() && think.trim()) {
@@ -6223,10 +6247,31 @@ ${conn}
       }
       return text;
     }
+    // models get the JSON a little wrong now and then: \| or \$ escapes, ``` fences, trailing commas, extra text around it
+    function looseJson(raw) {
+      let s = String(raw || '').replace(/^\s*```(json)?|```\s*$/g, '').trim();
+      const a = s.indexOf('{'), b = s.lastIndexOf('}');
+      if (a >= 0 && b > a) s = s.slice(a, b + 1);
+      const tries = [s, s.replace(/\\(?!["\\/bfnrtu])/g, '\\\\'), s.replace(/\\(?!["\\/bfnrtu])/g, '\\\\').replace(/,\s*([}\]])/g, '$1')];
+      for (const t of tries) { try { const o = JSON.parse(t); if (o && typeof o === 'object') return o; } catch {} }
+      return null;
+    }
+    const TOOL_NAMES = ['adb', 'uart', 'uart_ctrl_c', 'ds_search', 'ds_page', 'kb_search', 'wait'];
+    function fixTool(o) {
+      if (!o) return null;
+      if (o.name && o.arguments) o = { tool: o.name, ...(typeof o.arguments === 'string' ? looseJson(o.arguments) || {} : o.arguments) };
+      if (typeof o.tool === 'string') o.tool = o.tool.replace(/^.*\./, '').trim();
+      if (!TOOL_NAMES.includes(o.tool)) {
+        const k = TOOL_NAMES.find(n => typeof o[n] === 'string');   // {"adb":"ls"}
+        if (k) o = { ...o, tool: k, cmd: o.cmd ?? o[k], q: o.q ?? o[k] };
+        else if (o.cmd !== undefined) o.tool = useAdb() ? 'adb' : 'uart';
+      }
+      return o;
+    }
     function parseTool(text) {
-      const m = text.match(/<tool>\s*([\s\S]*?)\s*<\/tool>/) || text.match(/<tool>\s*(\{[\s\S]*\})\s*$/);
+      const m = text.match(/<tool>\s*([\s\S]*?)\s*<\/tool>/) || text.match(/<tool>\s*([\s\S]*)$/);
       if (!m) return null;
-      try { return JSON.parse(m[1].replace(/^```(json)?|```$/g, '')); } catch { return { bad: m[1] }; }
+      return fixTool(looseJson(m[1])) || { bad: m[1] };
     }
 
     async function runTool(t, why) {
@@ -6260,9 +6305,11 @@ ${conn}
           return (await uartRun('', 3, 'idle')).out || '（沒有輸出）';
         case 'ds_search': { const r = dsSearch(String(t.q || '')); agAddStep('📄 datasheet 搜尋', t.q).done(r); return r; }
         case 'ds_page': { const r = dsPage(t.file, t.page); agAddStep('📄 datasheet', `[${t.file || 1}] 第 ${t.page} 頁`).done(r); return r; }
+        case 'kb_search': { const r = kbSearch(t.q); agAddStep('📚 知識庫搜尋', t.q || '').done(r); return r; }
         case 'wait': { const s = num(t.seconds, 3, 120); agAdd('ag-info', `⏳ 等 ${s} 秒`); for (let i = 0; i < s * 10 && !agStop; i++) await delay(100); return `等了 ${s} 秒`; }
       }
-      return `沒有這個工具：${JSON.stringify(t).slice(0, 200)}`;
+      agAdd('ag-err', `AI 呼叫了不存在的工具：${JSON.stringify(t).slice(0, 200)}`);
+      return `沒有這個工具：${JSON.stringify(t).slice(0, 200)}。可用的工具：adb、uart、uart_ctrl_c、ds_search、ds_page、kb_search、wait。`;
     }
 
     function setBusy(on) {
@@ -6318,7 +6365,7 @@ ${conn}
           }
           agHistory.push({ role: 'assistant', content: text });
           const tool = parseTool(text);
-          const shown = text.replace(/<tool>[\s\S]*?(<\/tool>|$)/g, '').trim();
+          const shown = text.replace(/<tool>[\s\S]*?(<\/tool>|$)/g, '').replace(/<\/?tool>/g, '').trim();
           if (shown) bubble.textContent = shown; else bubble.remove();
           if (!tool && agPending.length) {   // it was about to stop, but the user said something meanwhile
             agHistory.push({ role: 'user', content: takePending().trim() });
@@ -6336,7 +6383,10 @@ ${conn}
             offerSave(shown);
             agStatus('完成', 'ok'); return;
           }
-          if (tool.bad) { agHistory.push({ role: 'user', content: '[工具結果]\n<tool> 裡面不是正確的 JSON，請重新送一次。' + takePending() }); continue; }
+          if (tool.bad) {
+            agAdd('ag-err', '⚠️ AI 送的工具格式壞了，請它重送：\n' + tool.bad.slice(0, 300));
+            agHistory.push({ role: 'user', content: '[工具結果]\n<tool> 裡面不是正確的 JSON，請重新送一次，格式例如 <tool>{"tool":"adb","cmd":"ls /sys/class/net"}</tool>。' + takePending() }); continue;
+          }
           const result = await runTool(tool, shown);
           const extra = takePending();
           agHistory.push({ role: 'user', content: '[工具結果]\n' + (extra ? `★ ${extra.trim()}\n\n` : '') + result });
