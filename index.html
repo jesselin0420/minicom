@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Serial &amp; ADB Console v1.1.1</title>
+  <title>Serial &amp; ADB Console v1.2.0</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; }
 
@@ -793,6 +793,16 @@
     .ag-confirm .ai-row { margin-bottom: 0; }
     .ag-confirm .ag-ok { background: #5a3a10; border-color: #aa7a2a; color: #ffd080; }
     .ag-confirm.ag-done { opacity: .55; }
+    .kb-btn { background: #2a1f4a; border-color: #5a4a9a; color: #d0c0ff; }
+    .ag-kb { margin: 0 0 10px; padding: 10px; background: #0b1424; border: 1px solid #3a3a6a; border-radius: 6px; }
+    .kb-h { display: flex; align-items: center; gap: 8px; margin: 10px 0 6px; color: #c0b0ff; font-weight: bold; font-size: 13px; }
+    #kbList { max-height: 45vh; overflow: auto; }
+    #kbList:empty::before { content: "還沒有紀錄。AI 回答完時按「✅ 解決了，存進知識庫」就會記在這裡。"; color: #4a6a8a; font-size: 12px; }
+    .kb-case { margin: 4px 0; padding: 4px 8px; background: #0f1a2e; border: 1px solid #22304a; border-radius: 5px; font-size: 12px; }
+    .kb-case summary { cursor: pointer; color: #d0e0f0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .kb-case textarea { width: 100%; min-height: 60px; resize: vertical; font-family: monospace; margin: 2px 0 6px; }
+    .kb-case pre { margin: 2px 0 6px; padding: 4px 6px; background: #050a12; color: #9fd0a0; white-space: pre-wrap; word-break: break-all; max-height: 160px; overflow: auto; }
+    .ag-save { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
     #agentNotes { width: 100%; min-height: 110px; resize: vertical; font-family: monospace; }
     .ag-pb { color: #b0a0ff; font-size: 12px; padding: 2px 10px; }
     #agentInput { width: 100%; min-height: 54px; resize: vertical; font-family: inherit; }
@@ -818,7 +828,7 @@
       <div class="panel-head">
         <h2 id="consoleTitle">Console</h2>
         <!-- 版本：每次推新功能或修正就改這裡（也改上面的 <title>），並打同名的 git tag -->
-        <span class="app-ver" title="minicom 版本">v1.1.1</span>
+        <span class="app-ver" title="minicom 版本">v1.2.0</span>
         <button class="view-toggle" data-target="uart" title="Show/hide UART console &amp; script builder">📡 UART</button>
         <button class="view-toggle" data-target="adb" title="Show/hide ADB console &amp; script builder">🤖 ADB</button>
       </div>
@@ -1149,18 +1159,25 @@
         <button id="agentProbeBtn" class="pane-btn" title="重新收集這台的資訊：系統、介面（i2c / spi / gpio…）、有哪些工具">🔍 探索裝置</button>
         <button id="agentDsBtn" class="pane-btn" title="加入 datasheet / 手冊（PDF、txt、.h、dts…），AI 會自己搜尋需要的暫存器說明">📄 加入 datasheet</button>
         <input type="file" id="agentDsInput" multiple accept=".pdf,.txt,.md,.csv,.h,.c,.dts,.dtsi,.log,.json" style="display: none;">
+        <button id="agentKbBtn" class="pane-btn kb-btn" title="板子筆記和以前的問題紀錄；問新問題時會自動找類似的紀錄給 AI">📚 知識庫 <span id="agentNotesInfo"></span></button>
         <span id="agentDsList" class="mono-note"></span>
       </div>
-      <details class="ai-settings" id="agentNotesBox">
-        <summary>📝 板子筆記（每次都會給 AI，而且最優先參考）<span id="agentNotesInfo" class="mono-note"></span></summary>
-        <textarea id="agentNotes" class="ai-input" placeholder="寫這塊板子的已知事實，AI 就不用每次重新猜。例：&#10;- SoC：Amlogic A311D，Android 11&#10;- 聲音：codec 是 ES8388，在 i2c-2 0x10；喇叭功放 enable = GPIOA_5（高電位開）&#10;- 播放用 tinyplay -D 0 -d 0；mixer 路徑照 /vendor/etc/mixer_paths.xml 的 speaker&#10;- LED 不用管"></textarea>
-        <div class="ai-row" style="margin: 6px 0 0;">
-          <button id="agentNotesExport" class="pane-btn" title="把筆記存成 .md 檔（可以放到共用資料夾或雲端硬碟）">💾 匯出筆記</button>
-          <button id="agentNotesImport" class="pane-btn" title="從 .md / .txt 檔讀回筆記">📂 匯入筆記</button>
-          <input type="file" id="agentNotesFile" accept=".md,.txt" style="display: none;">
-          <span class="mono-note">筆記只存在這個瀏覽器裡；換電腦、換瀏覽器或清除網站資料前，記得先匯出。</span>
+      <div id="agentKb" class="ag-kb" style="display: none;">
+        <div class="ai-row">
+          <b>📚 知識庫</b>
+          <button id="kbExport" class="pane-btn" title="板子筆記＋問題紀錄＋datasheet 存成一個檔（.json），可以放到共用資料夾、雲端硬碟，或給同事">💾 匯出（含 datasheet）</button>
+          <button id="kbImport" class="pane-btn" title="讀回匯出的檔（.json）：筆記、紀錄、datasheet 都會跟現在的合併（同名的 datasheet 會換成檔案裡的）；也可以匯入 .md / .txt 當板子筆記">📂 匯入</button>
+          <input type="file" id="kbFile" accept=".json,.md,.txt" style="display: none;">
+          <span class="mono-note">都只存在這個瀏覽器裡；換電腦、換瀏覽器或清除網站資料前先匯出。</span>
+          <button id="kbClose" class="pane-btn" style="margin-left: auto;">收起</button>
         </div>
-      </details>
+        <div class="kb-h">📝 板子筆記 <span class="mono-note">確認過的事實，每次都會給 AI，而且最優先參考</span></div>
+        <textarea id="agentNotes" class="ai-input" placeholder="寫這塊板子的已知事實，AI 就不用每次重新猜。例：&#10;- SoC：Amlogic A311D，Android 11&#10;- 聲音：功放 TAS2562；播放用 /bin/fct-cmd audio -play /etc/audio_ux/tone_button.wav 1&#10;- 音量：fct-cmd audio -gain amp 10&#10;- LED 不用管"></textarea>
+        <div class="kb-h">🗂 問題紀錄 <span class="mono-note">問新問題時，會自動找以前類似的紀錄給 AI</span>
+          <input id="kbSearch" class="ai-input" placeholder="搜尋問題或答案…" style="margin-left: auto; width: 200px;">
+        </div>
+        <div id="kbList"></div>
+      </div>
       <div id="agentLog"></div>
       <textarea id="agentInput" class="ai-input" placeholder="問題或要它做的事（Ctrl+Enter 送出），例：I2C-2 上的 0x1a codec 沒有聲音，幫我查；照 datasheet 把 PMIC 的 BUCK2 調到 0.9V；為什麼 wlan0 起不來"></textarea>
       <div class="ai-row" style="margin-top: 10px; margin-bottom: 0;">
@@ -5758,14 +5775,37 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
           const pages = await readDatasheet(f);
           const empty = pages.every(p => !p.trim());
-          datasheets.push({ name: f.name, pages });
+          addDatasheet(f.name, pages);
           agAdd('ag-info', `📄 已加入 ${f.name}（${pages.length} 頁）` + (empty ? '\n⚠️ 讀不到文字，可能是掃描的圖片 PDF，AI 沒辦法查。' : ''));
         } catch (err) {
           agAdd('ag-err', `📄 ${f.name} 讀取失敗：${err.message}` + (/import|fetch/i.test(err.message) ? '\n（讀 PDF 要從網路載入 pdf.js；不能上網時請先把 PDF 轉成文字檔再加入）' : ''));
         }
       }
-      renderDsList(); agStatus('');
+      renderDsList(); dsStore(); agStatus('');
     });
+    // datasheets are kept in IndexedDB (too big for localStorage), so they survive a page reload
+    const dsDb = () => new Promise((res, rej) => {
+      const r = indexedDB.open('minicom-agent', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    });
+    async function dsStore() {
+      try {
+        const db = await dsDb();
+        db.transaction('kv', 'readwrite').objectStore('kv').put(datasheets.map(d => ({ name: d.name, pages: d.pages })), 'datasheets');
+      } catch (e) { agStatus('datasheet 沒辦法存在瀏覽器裡（重新整理後要再加一次）：' + e.message, 'err'); }
+    }
+    (async () => {
+      try {
+        const db = await dsDb();
+        const r = db.transaction('kv').objectStore('kv').get('datasheets');
+        r.onsuccess = () => { if (Array.isArray(r.result) && !datasheets.length) { datasheets.push(...r.result); renderDsList(); } };
+      } catch {}
+    })();
+    function addDatasheet(name, pages) {
+      const i = datasheets.findIndex(d => d.name === name);
+      if (i >= 0) datasheets[i] = { name, pages }; else datasheets.push({ name, pages });
+    }
     function renderDsList() {
       $('agentDsList').textContent = datasheets.length ? datasheets.map((d, i) => `[${i + 1}] ${d.name}`).join('  ') : '';
     }
@@ -5916,36 +5956,148 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     let agTopic = [];   // playbooks for the current conversation (from the questions asked so far)
 
-    const NOTES_KEY = 'ai_agent_notes';
+    const NOTES_KEY = 'ai_agent_notes', CASES_KEY = 'ai_agent_cases';
+    let kbCases = [];
     try { $('agentNotes').value = localStorage.getItem(NOTES_KEY) || ''; } catch {}
-    const notesInfo = () => { const n = $('agentNotes').value.trim(); $('agentNotesInfo').textContent = n ? `　（${n.split('\n').length} 行）` : '　（還沒有）'; };
+    try { kbCases = JSON.parse(localStorage.getItem(CASES_KEY)) || []; } catch {}
+    const saveCases = () => { try { localStorage.setItem(CASES_KEY, JSON.stringify(kbCases)); } catch (e) { agStatus('知識庫存不下了（瀏覽器空間滿了），請匯出後刪掉一些舊紀錄', 'err'); } };
+    const notesInfo = () => {
+      const n = $('agentNotes').value.trim();
+      $('agentNotesInfo').textContent = `（筆記 ${n ? n.split('\n').length : 0} 行・紀錄 ${kbCases.length} 筆）`;
+    };
     notesInfo();
     $('agentNotes').addEventListener('input', () => { try { localStorage.setItem(NOTES_KEY, $('agentNotes').value); } catch {} notesInfo(); });
-    $('agentNotesExport').addEventListener('click', () => {
-      const text = $('agentNotes').value;
-      if (!text.trim()) { agStatus('筆記是空的', 'err'); return; }
+    const showKb = (on = true) => { $('agentKb').style.display = on ? 'block' : 'none'; if (on) renderKb(); };
+    $('agentKbBtn').addEventListener('click', () => showKb($('agentKb').style.display === 'none'));
+    $('kbClose').addEventListener('click', () => showKb(false));
+    $('kbSearch').addEventListener('input', () => renderKb());
+
+    // words for "is this a similar problem": English / numbers as words, Chinese as character pairs
+    function kbTokens(t) {
+      const set = new Set();
+      t = String(t || '').toLowerCase();
+      for (const w of t.match(/[a-z0-9_.\-]{2,}/g) || []) set.add(w);
+      for (const run of t.match(/[\u4e00-\u9fff]+/g) || []) {
+        if (run.length === 1) set.add(run);
+        for (let i = 0; i + 1 < run.length; i++) set.add(run.slice(i, i + 2));
+      }
+      return set;
+    }
+    function similarCases(q, n = 3) {
+      const qa = kbTokens(q);
+      if (!qa.size) return [];
+      return kbCases.map(c => {
+        const ca = kbTokens(c.question);
+        let hit = 0; for (const w of qa) if (ca.has(w)) hit++;
+        return { c, score: hit / Math.sqrt(qa.size * Math.max(ca.size, 1)) + (c.solved ? 0.02 : 0) };
+      }).filter(x => x.score >= 0.18).sort((a, b) => b.score - a.score).slice(0, n).map(x => x.c);
+    }
+
+    const fmtDate = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
+    function renderKb() {
+      const box = $('kbList');
+      box.textContent = '';
+      const f = $('kbSearch').value.trim().toLowerCase();
+      const list = kbCases.slice().sort((a, b) => b.updated - a.updated)
+        .filter(c => !f || (c.question + '\n' + c.answer + '\n' + (c.cmds || []).join('\n')).toLowerCase().includes(f));
+      for (const c of list) {
+        const d = document.createElement('details');
+        d.className = 'kb-case';
+        const sum = document.createElement('summary');
+        const head = () => `${c.solved ? '✅' : '❔'} ${fmtDate(c.updated)}　${c.question.split('\n')[0].slice(0, 80)}`;
+        sum.textContent = head();
+        const field = (label, key) => {
+          const l = document.createElement('div'); l.textContent = label;
+          const ta = document.createElement('textarea'); ta.className = 'ai-input'; ta.value = c[key] || '';
+          ta.addEventListener('input', () => { c[key] = ta.value; c.updated = Date.now(); saveCases(); sum.textContent = head(); });
+          return [l, ta];
+        };
+        const cmds = document.createElement('pre'); cmds.textContent = (c.cmds || []).join('\n') || '（沒有）';
+        const row = document.createElement('div'); row.className = 'ai-row'; row.style.margin = '0';
+        const lab = document.createElement('label'); const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!c.solved;
+        cb.addEventListener('change', () => { c.solved = cb.checked; c.updated = Date.now(); saveCases(); sum.textContent = head(); });
+        lab.append(cb, ' 已解決');
+        const del = document.createElement('button'); del.className = 'pane-btn'; del.textContent = '🗑 刪除';
+        del.onclick = () => { if (!confirm('刪除這筆紀錄？')) return; kbCases = kbCases.filter(x => x !== c); saveCases(); notesInfo(); renderKb(); };
+        row.append(lab, del);
+        const cl = document.createElement('div'); cl.textContent = '用過的指令：';
+        d.append(sum, ...field('問題：', 'question'), ...field('答案／解法（可以自己改得更精簡）：', 'answer'), cl, cmds, row);
+        box.appendChild(d);
+      }
+      notesInfo();
+    }
+
+    // ── export / import (one file: notes + cases) ──
+    $('kbExport').addEventListener('click', () => {
+      const data = { app: 'minicom', kind: 'knowledge', version: 2, exported: new Date().toISOString(), notes: $('agentNotes').value, cases: kbCases,
+        datasheets: datasheets.map(d => ({ name: d.name, pages: d.pages })) };
       const d = new Date(), pad = n => String(n).padStart(2, '0');
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([text.replace(/\n?$/, '\n')], { type: 'text/markdown' }));
-      a.download = `minicom-notes-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.md`;
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
+      a.download = `minicom-knowledge-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.json`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-      agStatus('已匯出筆記', 'ok');
+      agStatus(`已匯出：板子筆記、${kbCases.length} 筆紀錄、${datasheets.length} 份 datasheet`, 'ok');
     });
-    $('agentNotesImport').addEventListener('click', () => { $('agentNotesFile').value = ''; $('agentNotesFile').click(); });
-    $('agentNotesFile').addEventListener('change', async e => {
-      const f = e.target.files[0];
-      if (!f) return;
-      const text = (await f.text()).replace(/\s+$/, '');
+    $('kbImport').addEventListener('click', () => { $('kbFile').value = ''; $('kbFile').click(); });
+    function mergeNotes(text, from) {
+      text = String(text || '').replace(/\s+$/, '');
       const cur = $('agentNotes').value.trim();
-      if (cur && !confirm(`要用「${f.name}」取代目前的筆記嗎？\n\n按「確定」= 取代\n按「取消」= 加在目前筆記的後面`)) $('agentNotes').value = cur + '\n' + text;
+      if (!text || cur.includes(text.trim())) return;
+      if (cur && !confirm(`要用「${from}」的板子筆記取代目前的筆記嗎？\n\n按「確定」= 取代\n按「取消」= 加在目前筆記的後面`)) $('agentNotes').value = cur + '\n' + text;
       else $('agentNotes').value = text;
       $('agentNotes').dispatchEvent(new Event('input'));
-      $('agentNotesBox').open = true;
-      agStatus(`已匯入 ${f.name}`, 'ok');
+    }
+    $('kbFile').addEventListener('change', async e => {
+      const f = e.target.files[0];
+      if (!f) return;
+      const text = await f.text();
+      let added = 0, updated = 0;
+      if (/\.json$/i.test(f.name)) {
+        let data;
+        try { data = JSON.parse(text); } catch { agStatus(`${f.name} 不是正確的 JSON`, 'err'); return; }
+        mergeNotes(data.notes, f.name);
+        for (const c of Array.isArray(data.cases) ? data.cases : []) {
+          if (!c || !c.question) continue;
+          const old = kbCases.find(x => x.id === c.id);
+          if (!old) { kbCases.push(c); added++; }
+          else if ((c.updated || 0) > (old.updated || 0)) { Object.assign(old, c); updated++; }
+        }
+        saveCases();
+        var dsIn = 0;
+        for (const d of Array.isArray(data.datasheets) ? data.datasheets : []) {
+          if (d && d.name && Array.isArray(d.pages)) { addDatasheet(d.name, d.pages); dsIn++; }
+        }
+        if (dsIn) { renderDsList(); dsStore(); }
+      } else mergeNotes(text, f.name);
+      showKb(true);
+      agStatus(`已匯入 ${f.name}：新增 ${added} 筆、更新 ${updated} 筆紀錄` + (typeof dsIn === 'number' && dsIn ? `、${dsIn} 份 datasheet` : ''), 'ok');
     });
+
+    // ── record of the current conversation ──
+    let agCase = null;          // the case saved for this conversation (updated if saved again)
+    let agQuestions = [], agCmds = [], agRefCases = [];
+    function offerSave(answer) {
+      const box = document.createElement('div'); box.className = 'ag-save';
+      const mk = (label, solved) => {
+        const b = document.createElement('button'); b.className = 'pane-btn kb-btn'; b.textContent = label;
+        b.onclick = () => {
+          const now = Date.now();
+          if (!agCase) { agCase = { id: now.toString(36) + Math.random().toString(36).slice(2, 6), created: now }; kbCases.push(agCase); }
+          Object.assign(agCase, { updated: now, solved, question: agQuestions.join('\n'), answer, cmds: agCmds.slice(-25) });
+          saveCases(); notesInfo();
+          if ($('agentKb').style.display !== 'none') renderKb();
+          box.querySelectorAll('button').forEach(x => x.disabled = true);
+          b.textContent = solved ? '✅ 已存進知識庫（已解決）' : '📝 已存進知識庫（還沒解決）';
+        };
+        return b;
+      };
+      box.append(mk(agCase ? '✅ 解決了，更新知識庫' : '✅ 解決了，存進知識庫', true), mk('📝 先存（還沒解決）', false));
+      agentLogEl.appendChild(box); agentLogEl.scrollTop = agentLogEl.scrollHeight;
+    }
     function addNotes(lines) {
       const cur = $('agentNotes').value.replace(/\s+$/, '');
+      showKb(true);
       $('agentNotes').value = (cur ? cur + '\n' : '') + lines.join('\n');
       $('agentNotes').dispatchEvent(new Event('input'));
     }
@@ -5977,6 +6129,7 @@ ${conn}
 ## 規則
 - 先判斷使用者要處理的是哪個子系統（例如「開聲音」= 音訊輸出：音效卡、mixer、codec、功放，不是 LED），只查跟它有關的東西；探索結果裡無關的介面不要去碰。不確定使用者指的是什麼就先問。
 - 使用者在過程中說的話（工具結果裡用 ★ 標出來的）比你原本的計畫優先：下一則回覆先用一句話回應他，然後照他說的改做法（例如他說「有 .wav」，就先去找 .wav 檔、用它播放）。
+- 知識庫裡有「已解決」的類似問題時，先照當時的解法做（先用一兩個唯讀指令確認是同樣的情況），不要從頭摸索；不適用再自己查。
 - 有「板子筆記」的話，裡面寫的是使用者確認過的事實，優先照著做，不要再去猜。
 - 先查清楚再動手：先用唯讀指令了解狀況（uname、/proc、/sys、dmesg、getprop、dumpsys、logcat -d、i2cdetect -y、devmem 讀、debugfs 的 clk_summary / gpio / pinctrl / regmap 等）。
 - 會改變板子的指令（寫暫存器 devmem ADDR W VALUE、i2cset、echo > /sys、rm、dd、mount、setprop、reboot、燒錄、U-Boot 的 mw / setenv / saveenv…）會先讓使用者確認；一次只做一個改變，說明目的，做完要讀回來驗證。改暫存器前先讀出原值並記下來，方便還原。
@@ -5987,6 +6140,9 @@ ${conn}
 - 最後回答：## 結論（找到什麼）、## 做了哪些改變（沒有就寫沒有；有的話附還原方式）、## 建議（下一步、要改的 code / DTS / 設定）。
 - 如果這次查到了值得記下來的板子事實（例如 codec 型號與 I2C 位址、功放 GPIO、正確的 mixer 設定、哪個指令能出聲），在最後加一段「## 建議加入板子筆記」，每行一條「- ...」，只寫確認過的事實。` +
         ($('agentNotes').value.trim() ? `\n\n## 板子筆記（使用者寫的，最優先參考）\n${$('agentNotes').value.trim().slice(0, 6000)}` : '') +
+        (agRefCases.length ? `\n\n## 以前處理過的類似問題（使用者的知識庫）\n` + agRefCases.map(c =>
+          `### ${c.solved ? '已解決' : '還沒確定解決'}：${c.question.slice(0, 400)}\n答案／解法：\n${(c.answer || '').slice(0, 1500)}\n` +
+          ((c.cmds || []).length ? `當時用過的指令：\n${c.cmds.slice(-12).join('\n')}\n` : '')).join('\n') : '') +
         (agTopic.length ? `\n\n## 這個問題相關的排查手冊\n${agTopic.map(p => `### ${p.name}\n${p.text}`).join('\n\n')}` : '') +
         (deviceProfile ? `\n\n## 裝置資訊（探索結果）\n${deviceProfile}` : '') +
         (datasheets.length ? `\n\n## 使用者給的 datasheet\n${datasheets.map((d, i) => `[${i + 1}] ${d.name}（${d.pages.length} 頁）`).join('\n')}` : '');
@@ -6094,6 +6250,7 @@ ${conn}
           agStatus(`執行中：${cmd.slice(0, 60)}`);
           const r = via === 'adb' ? await adbRun(cmd, num(t.timeout, 20, 300)) : await uartRun(cmd, num(t.timeout, 10, 300), wait);
           step.done(clip(r.out), r.note);
+          agCmds.push(`${via === 'adb' ? 'adb' : 'uart'}$ ${cmd}${r.note ? `   [${r.note}]` : ''}`);
           return (said ? `★ 使用者說的話（先回應這個，再決定下一步）：${said.trim()}\n\n` : '') +
             `$ ${cmd}\n${clip(r.out) || '（沒有輸出）'}${r.note ? `\n[${r.note}]` : ''}`;
         }
@@ -6134,6 +6291,11 @@ ${conn}
       for (const p of pickPlaybooks(q)) if (!agTopic.includes(p)) agTopic.push(p);
       agTopic = agTopic.slice(-3);
       if (agTopic.length) agAdd('ag-pb', '📘 參考排查手冊：' + agTopic.map(p => p.name).join('、'));
+      agQuestions.push(q);
+      for (const c of similarCases(agQuestions.join('\n'))) if (!agRefCases.includes(c)) agRefCases.push(c);
+      agRefCases = agRefCases.filter(c => c !== agCase).slice(-3);
+      if (agRefCases.length) agAdd('ag-pb', `📚 知識庫裡有 ${agRefCases.length} 筆類似的紀錄，已經給 AI 參考：\n` +
+        agRefCases.map(c => `${c.solved ? '✅' : '❔'} ${c.question.split('\n')[0].slice(0, 60)}`).join('\n'));
       try {
         if (!deviceProfile && (useAdb() || useUart())) await probe();
         agHistory.push({ role: 'user', content: q });
@@ -6168,9 +6330,10 @@ ${conn}
             if (lines.length) {
               const b = document.createElement('button');
               b.className = 'pane-btn'; b.textContent = `📝 把這 ${lines.length} 條加到板子筆記`;
-              b.onclick = () => { addNotes(lines); b.disabled = true; b.textContent = '📝 已加到板子筆記'; $('agentNotesBox').open = true; };
+              b.onclick = () => { addNotes(lines); b.disabled = true; b.textContent = '📝 已加到板子筆記'; };
               agentLogEl.appendChild(b); agentLogEl.scrollTop = agentLogEl.scrollHeight;
             }
+            offerSave(shown);
             agStatus('完成', 'ok'); return;
           }
           if (tool.bad) { agHistory.push({ role: 'user', content: '[工具結果]\n<tool> 裡面不是正確的 JSON，請重新送一次。' + takePending() }); continue; }
@@ -6197,11 +6360,11 @@ ${conn}
     });
     $('agentResetBtn').addEventListener('click', () => {
       if (agBusy) return;
-      agHistory = []; agTopic = []; agentLogEl.textContent = ''; agStatus('新對話（裝置資訊和 datasheet 保留）');
+      agHistory = []; agTopic = []; agQuestions = []; agCmds = []; agRefCases = []; agCase = null; agentLogEl.textContent = ''; agStatus('新對話（裝置資訊和 datasheet 保留）');
     });
     $('agentForgetBtn').addEventListener('click', () => {
       if (agBusy) return;
-      deviceProfile = ''; datasheets.length = 0; renderDsList(); agStatus('已清除裝置資訊和 datasheet（換板子時用）');
+      deviceProfile = ''; datasheets.length = 0; renderDsList(); dsStore(); agStatus('已清除裝置資訊和 datasheet（換板子時用）');
     });
   })();
 
